@@ -1,0 +1,23 @@
+{
+  "name": "CAFMP — Mulita Pérez",
+  "short_name": "CAFMP",
+  "description": "Centro de Acondicionamiento Físico Mulita Pérez — Mensualidades y reservas.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/logo-cafmp.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

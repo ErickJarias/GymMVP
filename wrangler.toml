@@ -1,0 +1,16 @@
+name = "mulita-gym"
+main = "src/worker/index.ts"
+compatibility_date = "2025-02-14"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist/client"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mulita-gym-db"
+database_id = "cc298421-3203-4b07-942b-e0ae1dbb16cb"
+migrations_dir = "src/db/migrations"
