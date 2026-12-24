@@ -11,6 +11,7 @@ import {
   getLatestClientMembership,
 } from "../lib/membership";
 import { generateUpcomingSessions } from "../lib/sessions";
+import { getOrgSettings } from "../lib/orgSettings";
 import { addDaysMs, formatBogotaDate } from "@/shared/time";
 
 const createReservationSchema = z.object({
@@ -52,6 +53,8 @@ portalRoutes.get("/summary", async (c) => {
       fullName: schema.clients.fullName,
       status: schema.clients.status,
       enrolledAt: schema.clients.enrolledAt,
+      previousDebtCop: schema.clients.previousDebtCop,
+      debtNote: schema.clients.debtNote,
     })
     .from(schema.clients)
     .where(eq(schema.clients.id, user.clientId))
@@ -67,12 +70,9 @@ portalRoutes.get("/summary", async (c) => {
     latestMembership,
     now
   );
-  const settingsRows = await db.select().from(schema.appSettings).all();
-  const settingsMap = new Map(settingsRows.map((r) => [r.key, r.value]));
-  const cancellationHoursBefore = Number(
-    settingsMap.get("cancellation_hours_before") ?? 2
-  );
-  const gymWhatsapp = settingsMap.get("gym_whatsapp") ?? "3115412303";
+  const orgSettings = await getOrgSettings(db, user.organizationId);
+  const cancellationHoursBefore = orgSettings.cancellationHoursBefore;
+  const gymWhatsapp = orgSettings.gymWhatsapp;
 
   const upcomingReservations = await db
     .select({
@@ -119,7 +119,7 @@ portalRoutes.get("/sessions", async (c) => {
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
 
-  await generateUpcomingSessions(db, 14, now);
+  await generateUpcomingSessions(db, 14, now, user.organizationId);
 
   const fromDate = formatBogotaDate(now);
   const toDate = formatBogotaDate(addDaysMs(now, 6));
@@ -129,6 +129,7 @@ portalRoutes.get("/sessions", async (c) => {
     .from(schema.classSessions)
     .where(
       and(
+        eq(schema.classSessions.organizationId, user.organizationId),
         eq(schema.classSessions.status, "scheduled"),
         gte(schema.classSessions.sessionDate, fromDate),
         lte(schema.classSessions.sessionDate, toDate),
@@ -215,7 +216,9 @@ portalRoutes.post("/reservations", async (c) => {
         error:
           membership.logicalState === "INACTIVA"
             ? "Tu cuenta está inactiva. Contacta al administrador del gimnasio."
-            : "Tu mensualidad se encuentra vencida. Contacta al administrador del gimnasio para renovar tu acceso y volver a reservar clases.",
+            : membership.logicalState === "PENDIENTE"
+              ? "Aún no tienes una mensualidad activa. Contacta al administrador del gimnasio para activar tu acceso."
+              : "Tu mensualidad se encuentra vencida. Contacta al administrador del gimnasio para renovar tu acceso y volver a reservar clases.",
       },
       403
     );
@@ -282,6 +285,7 @@ portalRoutes.post("/reservations", async (c) => {
     insertedReservation = await db
       .insert(schema.reservations)
       .values({
+        organizationId: user.organizationId,
         sessionId,
         clientId: client.id,
         status: "confirmed",
@@ -358,7 +362,8 @@ portalRoutes.post("/reservations/:id/cancel", async (c) => {
   }
 
   const now = Date.now();
-  const cancellationHours = await getCancellationHours(db);
+  const orgSettings = await getOrgSettings(db, user.organizationId);
+  const cancellationHours = orgSettings.cancellationHoursBefore;
   const minNoticeMs = cancellationHours * 60 * 60 * 1000;
 
   if (session.startsAt - now < minNoticeMs) {

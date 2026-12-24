@@ -18,13 +18,17 @@ export const SESSION_GENERATION_DAYS = 14;
 export async function generateUpcomingSessions(
   db: DrizzleD1Database<typeof schema>,
   daysAhead = SESSION_GENERATION_DAYS,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  organizationId = 1
 ): Promise<number> {
   const activeSchedules = await db
     .select()
     .from(schema.classSchedules)
-    .where(eq(schema.classSchedules.isActive, true))
-    .all();
+    .where(
+      eq(schema.classSchedules.organizationId, organizationId)
+    )
+    .all()
+    .then((rows) => rows.filter((r) => r.isActive));
 
   if (activeSchedules.length === 0) return 0;
 
@@ -47,6 +51,7 @@ export async function generateUpcomingSessions(
       const endsAt = bogotaDateTimeToEpochMs(dateStr, sched.endTime);
 
       toInsert.push({
+        organizationId,
         scheduleId: sched.id,
         className: sched.name,
         sessionDate: dateStr,

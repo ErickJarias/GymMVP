@@ -10,6 +10,7 @@ import {
   Download,
   Copy,
   Check,
+  Trash2,
 } from "lucide-react";
 import QRCode from "qrcode";
 import { apiFetch, ApiError } from "../../lib/api";
@@ -49,6 +50,9 @@ export function AdminClientsPage({
   onConsumeOpenCreate,
 }: AdminClientsPageProps) {
   const [clients, setClients] = useState<ClientItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalClients, setTotalClients] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -81,19 +85,33 @@ export function AdminClientsPage({
     formatBogotaDate(Date.now())
   );
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  async function fetchClients(qVal: string, statusVal: string) {
+  async function fetchClients(
+    qVal: string,
+    statusVal: string,
+    pageNum = 1
+  ) {
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
       if (qVal.trim()) params.set("q", qVal.trim());
       if (statusVal !== "all") params.set("status", statusVal);
-      const res = await apiFetch<{ clients: ClientItem[] }>(
-        `/api/admin/clients?${params.toString()}`
-      );
+      params.set("page", String(pageNum));
+      params.set("limit", "25");
+      const res = await apiFetch<{
+        clients: ClientItem[];
+        pagination?: { page: number; total: number; totalPages: number };
+      }>(`/api/admin/clients?${params.toString()}`);
       setClients(res.clients);
+      if (res.pagination) {
+        setPage(res.pagination.page);
+        setTotalClients(res.pagination.total);
+        setTotalPages(res.pagination.totalPages);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error cargando clientes");
     } finally {
@@ -103,7 +121,7 @@ export function AdminClientsPage({
 
   useEffect(() => {
     const handle = setTimeout(() => {
-      void fetchClients(search, statusFilter);
+      void fetchClients(search, statusFilter, 1);
     }, 200);
     return () => clearTimeout(handle);
   }, [search, statusFilter]);
@@ -149,6 +167,7 @@ export function AdminClientsPage({
     setInitialAmountCop("");
     setInitialPaymentMethod("efectivo");
     setInitialStartDate(formatBogotaDate(Date.now()));
+    setConfirmDelete(false);
     setFormError(null);
     setModalOpen(true);
   }
@@ -164,8 +183,28 @@ export function AdminClientsPage({
     setStatus(client.status);
     setPreviousDebtCop(String(client.previousDebtCop ?? 0));
     setDebtNote(client.debtNote ?? "");
+    setConfirmDelete(false);
     setFormError(null);
     setModalOpen(true);
+  }
+
+  async function handleDeleteClient() {
+    if (!editingClient) return;
+    setDeleting(true);
+    setFormError(null);
+    try {
+      await apiFetch(`/api/admin/clients/${editingClient.id}`, {
+        method: "DELETE",
+      });
+      setModalOpen(false);
+      await fetchClients(search, statusFilter);
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError ? err.message : "Error eliminando cliente"
+      );
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -437,6 +476,31 @@ export function AdminClientsPage({
         )}
       </div>
 
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-4 py-2.5">
+          <span>
+            Página <strong>{page}</strong> de <strong>{totalPages}</strong> (
+            {totalClients} clientes)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={page <= 1}
+              onClick={() => void fetchClients(search, statusFilter, page - 1)}
+              className="rounded-lg border border-slate-300 px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Anterior
+            </button>
+            <button
+              disabled={page >= totalPages}
+              onClick={() => void fetchClients(search, statusFilter, page + 1)}
+              className="rounded-lg border border-slate-300 px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Siguiente
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Create / Edit Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
@@ -662,22 +726,47 @@ export function AdminClientsPage({
                 )}
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
-                >
-                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {editingClient ? "Guardar cambios" : "Registrar cliente"}
-                </button>
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {editingClient &&
+                    (!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 px-3 py-2 text-xs font-semibold text-red-700 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Eliminar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => void handleDeleteClient()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-red-600 hover:bg-red-700 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        {deleting ? "Eliminando..." : "Confirmar eliminación"}
+                      </button>
+                    ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+                  >
+                    {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {editingClient ? "Guardar cambios" : "Registrar cliente"}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

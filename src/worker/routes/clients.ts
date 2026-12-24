@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { and, desc, eq, gte, like, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
@@ -8,6 +8,7 @@ import { requireAuth, requireRole } from "../lib/auth";
 import { hashPassword } from "../lib/crypto";
 import { logAudit } from "../lib/audit";
 import { computeLogicalMembership } from "../lib/membership";
+import { generateNextClientCode } from "../lib/clientCode";
 import { formatBogotaDate } from "@/shared/time";
 
 const createClientSchema = z.object({
@@ -52,23 +53,24 @@ export const adminClientsRoutes = new Hono<{
 
 adminClientsRoutes.use("*", requireAuth, requireRole("admin"));
 
-async function generateNextClientCode(
-  db: ReturnType<typeof drizzle<typeof schema>>
-): Promise<string> {
-  const row = await db
-    .select({ maxId: sql<number>`coalesce(max(${schema.clients.id}), 0)` })
-    .from(schema.clients)
-    .get();
-  const nextNum = Number(row?.maxId ?? 0) + 1;
-  return `MG-${String(nextNum).padStart(4, "0")}`;
-}
-
 adminClientsRoutes.get("/", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const q = (c.req.query("q") ?? "").trim();
   const status = c.req.query("status") ?? "all";
+  const page = Math.max(1, parseInt(c.req.query("page") ?? "1", 10) || 1);
+  const limit = Math.min(
+    100,
+    Math.max(1, parseInt(c.req.query("limit") ?? "25", 10) || 25)
+  );
+  const offset = (page - 1) * limit;
+
   const db = drizzle(c.env.DB, { schema });
 
-  const filters = [];
+  const filters = [
+    eq(schema.clients.organizationId, orgId),
+    isNull(schema.clients.archivedAt),
+  ];
   if (status === "active" || status === "inactive") {
     filters.push(eq(schema.clients.status, status));
   }
@@ -80,58 +82,81 @@ adminClientsRoutes.get("/", async (c) => {
         like(schema.clients.documentNumber, pattern),
         like(schema.clients.clientCode, pattern),
         like(schema.clients.email, pattern)
-      )
+      )!
     );
   }
+
+  const whereClause = and(...filters);
+
+  const countRow = await db
+    .select({ total: sql<number>`count(*)` })
+    .from(schema.clients)
+    .where(whereClause)
+    .get();
+  const total = Number(countRow?.total ?? 0);
 
   const rows = await db
     .select()
     .from(schema.clients)
-    .where(filters.length > 0 ? and(...filters) : undefined)
+    .where(whereClause)
     .orderBy(desc(schema.clients.id))
+    .limit(limit)
+    .offset(offset)
     .all();
 
   const now = Date.now();
-  // Fetch latest membership per client
-  const activeOrLatestMemberships = await db
-    .select({
-      clientId: schema.memberships.clientId,
-      startsAt: schema.memberships.startsAt,
-      expiresAt: schema.memberships.expiresAt,
-    })
-    .from(schema.memberships)
-    .orderBy(desc(schema.memberships.expiresAt))
-    .all();
-
+  const pageClientIds = rows.map((r) => r.id);
   const latestByClient = new Map<
     number,
     { startsAt: number; expiresAt: number }
   >();
-  for (const m of activeOrLatestMemberships) {
-    if (!latestByClient.has(m.clientId)) {
-      latestByClient.set(m.clientId, {
-        startsAt: m.startsAt,
-        expiresAt: m.expiresAt,
-      });
+
+  if (pageClientIds.length > 0) {
+    const membershipsRows = await db
+      .select({
+        clientId: schema.memberships.clientId,
+        startsAt: schema.memberships.startsAt,
+        expiresAt: schema.memberships.expiresAt,
+      })
+      .from(schema.memberships)
+      .where(inArray(schema.memberships.clientId, pageClientIds))
+      .orderBy(desc(schema.memberships.expiresAt))
+      .all();
+
+    for (const m of membershipsRows) {
+      if (!latestByClient.has(m.clientId)) {
+        latestByClient.set(m.clientId, {
+          startsAt: m.startsAt,
+          expiresAt: m.expiresAt,
+        });
+      }
     }
   }
 
-  const clientsWithMembership = rows.map((client) => {
-    const membership = computeLogicalMembership(
+  const clientsWithMembership = rows.map((client) => ({
+    ...client,
+    membership: computeLogicalMembership(
       client.status,
       latestByClient.get(client.id),
       now
-    );
-    return {
-      ...client,
-      membership,
-    };
-  });
+    ),
+  }));
 
-  return c.json({ clients: clientsWithMembership });
+  return c.json({
+    clients: clientsWithMembership,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
 });
 
 adminClientsRoutes.post("/", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
+
   const body = await c.req.json().catch(() => null);
   const parsed = createClientSchema.safeParse(body);
   if (!parsed.success) {
@@ -169,11 +194,12 @@ adminClientsRoutes.post("/", async (c) => {
   const now = Date.now();
   const enrolledAt = data.enrolledAt ?? formatBogotaDate(now);
   const passwordHash = await hashPassword(data.password);
-  const clientCode = await generateNextClientCode(db);
+  const clientCode = await generateNextClientCode(db, orgId);
 
   const insertedUser = await db
     .insert(schema.users)
     .values({
+      organizationId: orgId,
       email,
       passwordHash,
       role: "client",
@@ -188,6 +214,7 @@ adminClientsRoutes.post("/", async (c) => {
   const insertedClient = await db
     .insert(schema.clients)
     .values({
+      organizationId: orgId,
       userId: insertedUser.id,
       clientCode,
       fullName: data.fullName,
@@ -204,8 +231,8 @@ adminClientsRoutes.post("/", async (c) => {
     .returning()
     .get();
 
-  const adminUser = c.get("user");
   await logAudit(db, {
+    organizationId: orgId,
     actorUserId: adminUser.id,
     action: "CLIENT_CREATED",
     entityType: "client",
@@ -229,6 +256,8 @@ adminClientsRoutes.post("/", async (c) => {
 });
 
 adminClientsRoutes.put("/:id", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const clientId = Number(c.req.param("id"));
   if (!Number.isInteger(clientId) || clientId <= 0) {
     return c.json({ error: "ID de cliente inválido" }, 400);
@@ -247,7 +276,12 @@ adminClientsRoutes.put("/:id", async (c) => {
   const existing = await db
     .select()
     .from(schema.clients)
-    .where(eq(schema.clients.id, clientId))
+    .where(
+      and(
+        eq(schema.clients.id, clientId),
+        eq(schema.clients.organizationId, orgId)
+      )
+    )
     .get();
 
   if (!existing) {
@@ -322,8 +356,8 @@ adminClientsRoutes.put("/:id", async (c) => {
     .returning()
     .get();
 
-  const adminUser = c.get("user");
   await logAudit(db, {
+    organizationId: orgId,
     actorUserId: adminUser.id,
     action: "CLIENT_UPDATED",
     entityType: "client",
@@ -356,4 +390,98 @@ adminClientsRoutes.put("/:id", async (c) => {
       ),
     },
   });
+});
+
+/**
+ * Safe client removal:
+ * - If client has payment history, archive logically (preserving financial audit trail).
+ * - If client has zero payments (e.g. empty test record), allow physical deletion.
+ */
+adminClientsRoutes.delete("/:id", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
+  const clientId = Number(c.req.param("id"));
+  if (!Number.isInteger(clientId) || clientId <= 0) {
+    return c.json({ error: "ID de cliente inválido" }, 400);
+  }
+
+  const db = drizzle(c.env.DB, { schema });
+  const existing = await db
+    .select()
+    .from(schema.clients)
+    .where(
+      and(
+        eq(schema.clients.id, clientId),
+        eq(schema.clients.organizationId, orgId)
+      )
+    )
+    .get();
+
+  if (!existing) {
+    return c.json({ error: "Cliente no encontrado" }, 404);
+  }
+
+  const paymentCountRow = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(schema.payments)
+    .where(eq(schema.payments.clientId, clientId))
+    .get();
+
+  const hasPayments = Number(paymentCountRow?.count ?? 0) > 0;
+  const now = Date.now();
+
+  if (hasPayments) {
+    await db
+      .update(schema.users)
+      .set({ isActive: false, updatedAt: now })
+      .where(eq(schema.users.id, existing.userId));
+
+    await db
+      .update(schema.clients)
+      .set({ status: "inactive", archivedAt: now, updatedAt: now })
+      .where(eq(schema.clients.id, clientId));
+
+    await logAudit(db, {
+      organizationId: orgId,
+      actorUserId: adminUser.id,
+      action: "CLIENT_ARCHIVED",
+      entityType: "client",
+      entityId: clientId,
+      details: {
+        clientCode: existing.clientCode,
+        fullName: existing.fullName,
+        reason: "Preserved payment history",
+      },
+    });
+
+    return c.json({
+      ok: true,
+      archived: true,
+      message:
+        "Cliente archivado para conservar su historial de pagos y caja.",
+    });
+  }
+
+  await db
+    .delete(schema.reservations)
+    .where(eq(schema.reservations.clientId, clientId));
+  await db
+    .delete(schema.memberships)
+    .where(eq(schema.memberships.clientId, clientId));
+  await db.delete(schema.clients).where(eq(schema.clients.id, clientId));
+  await db.delete(schema.users).where(eq(schema.users.id, existing.userId));
+
+  await logAudit(db, {
+    organizationId: orgId,
+    actorUserId: adminUser.id,
+    action: "CLIENT_DELETED",
+    entityType: "client",
+    entityId: clientId,
+    details: {
+      clientCode: existing.clientCode,
+      fullName: existing.fullName,
+    },
+  });
+
+  return c.json({ ok: true, archived: false });
 });

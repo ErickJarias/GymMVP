@@ -19,6 +19,7 @@ interface DashboardResponse {
     totalClients: number;
     activeMemberships: number;
     expiredMemberships: number;
+    pendingClients?: number;
     inactiveClients: number;
     monthlyPaymentsCount: number;
     monthlyRevenueCop: number;
@@ -117,7 +118,7 @@ export function AdminDashboardPage({
     {
       label: "Membresías vencidas",
       value: String(m?.expiredMemberships ?? 0),
-      sub: "Bloqueadas para reservar",
+      sub: `${m?.pendingClients ?? 0} pendientes de 1.er pago`,
       icon: AlertTriangle,
       accent: "text-red-700 bg-red-100",
     },

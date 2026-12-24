@@ -1,16 +1,40 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { apiFetch, type AuthUser } from "./lib/api";
+import {
+  apiFetch,
+  type AuthUser,
+  type OrgCapabilities,
+  type PublicOrgInfo,
+} from "./lib/api";
 import { LoginPage } from "./pages/LoginPage";
 import { AdminLayout, type AdminTab } from "./components/AdminLayout";
 import { AdminDashboardPage } from "./pages/admin/AdminDashboardPage";
 import { AdminClientsPage } from "./pages/admin/AdminClientsPage";
 import { AdminPaymentsPage } from "./pages/admin/AdminPaymentsPage";
 import { AdminSchedulesPage } from "./pages/admin/AdminSchedulesPage";
+import { AdminSettingsPage } from "./pages/admin/AdminSettingsPage";
 import { ClientPortalPage } from "./pages/portal/ClientPortalPage";
+
+const DEFAULT_ORG: PublicOrgInfo = {
+  id: 1,
+  slug: "cafmp",
+  name: "CAFMP",
+  subtitle: "Centro de Acondicionamiento Físico Mulita Pérez",
+  logoUrl: "/logo-cafmp.jpg",
+  bannerUrl: "/banner-cafmp.jpg",
+  facebookUrl: "https://www.facebook.com/search/top?q=COACH%20MULITA",
+  facebookLabel: "COACH MULITA",
+  instagramUrl: "https://www.instagram.com/coach.mulitaperez/",
+  instagramLabel: "@coach.mulitaperez",
+};
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [org, setOrg] = useState<PublicOrgInfo>(DEFAULT_ORG);
+  const [capabilities, setCapabilities] = useState<OrgCapabilities>({
+    googleLoginEnabled: false,
+    emailResetEnabled: false,
+  });
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [openCreateClient, setOpenCreateClient] = useState(false);
@@ -24,12 +48,17 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    apiFetch<{ user: AuthUser }>("/api/auth/me")
-      .then((res) => {
-        if (active) setUser(res.user);
-      })
-      .catch(() => {
-        if (active) setUser(null);
+    Promise.all([
+      apiFetch<{ user: AuthUser }>("/api/auth/me").catch(() => null),
+      apiFetch<{ organization: PublicOrgInfo; capabilities: OrgCapabilities }>(
+        "/api/public/org"
+      ).catch(() => null),
+    ])
+      .then(([meRes, orgRes]) => {
+        if (!active) return;
+        if (meRes) setUser(meRes.user);
+        if (orgRes?.organization) setOrg(orgRes.organization);
+        if (orgRes?.capabilities) setCapabilities(orgRes.capabilities);
       })
       .finally(() => {
         if (active) setCheckingAuth(false);
@@ -94,13 +123,20 @@ export function App() {
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={setUser} />;
+    return (
+      <LoginPage
+        org={org}
+        capabilities={capabilities}
+        onLoginSuccess={setUser}
+      />
+    );
   }
 
   if (user.role === "admin") {
     return (
       <AdminLayout
         user={user}
+        org={org}
         activeTab={adminTab}
         onSelectTab={setAdminTab}
         onLogout={handleLogout}
@@ -131,9 +167,12 @@ export function App() {
             onConsumeSubTab={handleConsumeSchedulesSubTab}
           />
         )}
+        {adminTab === "settings" && (
+          <AdminSettingsPage onOrgUpdated={setOrg} />
+        )}
       </AdminLayout>
     );
   }
 
-  return <ClientPortalPage user={user} onLogout={handleLogout} />;
+  return <ClientPortalPage user={user} org={org} onLogout={handleLogout} />;
 }

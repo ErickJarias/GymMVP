@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   MessageCircle,
   Download,
+  Search,
+  DollarSign,
 } from "lucide-react";
 import { apiFetch, ApiError } from "../../lib/api";
 import {
@@ -36,14 +38,6 @@ interface PaymentRecord {
   notes: string | null;
 }
 
-const METHOD_LABELS: Record<PaymentRecord["paymentMethod"], string> = {
-  efectivo: "Efectivo",
-  nequi: "Nequi",
-  daviplata: "Daviplata",
-  transferencia: "Transferencia",
-  otros: "Otros",
-};
-
 interface ReminderClientItem {
   id: number;
   clientCode: string;
@@ -54,6 +48,14 @@ interface ReminderClientItem {
   remindedToday: boolean;
   remindedAt: number | null;
 }
+
+const METHOD_LABELS: Record<PaymentRecord["paymentMethod"], string> = {
+  efectivo: "Efectivo",
+  nequi: "Nequi",
+  daviplata: "Daviplata",
+  transferencia: "Transferencia",
+  otros: "Otros",
+};
 
 interface AdminPaymentsPageProps {
   initialOpenRegister?: boolean;
@@ -69,7 +71,10 @@ export function AdminPaymentsPage({
   const [subTab, setSubTab] = useState<"history" | "overdue" | "reminders">(
     initialSubTab ?? "history"
   );
+  const [search, setSearch] = useState("");
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [payPage, setPayPage] = useState(1);
+  const [payTotalPages, setPayTotalPages] = useState(1);
   const [overdueClients, setOverdueClients] = useState<ClientItem[]>([]);
   const [remindersExpiring, setRemindersExpiring] = useState<
     ReminderClientItem[]
@@ -78,41 +83,73 @@ export function AdminPaymentsPage({
     ReminderClientItem[]
   >([]);
   const [allClients, setAllClients] = useState<ClientItem[]>([]);
+  const [defaultMonthlyPriceCop, setDefaultMonthlyPriceCop] = useState(80000);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Modal state
+  // Register payment modal state
   const [modalOpen, setModalOpen] = useState(false);
+  const [clientQuery, setClientQuery] = useState("");
   const [selectedClientId, setSelectedClientId] = useState<string>("");
   const [amountCop, setAmountCop] = useState("");
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentRecord["paymentMethod"]>("efectivo");
+  const [durationMode, setDurationMode] = useState<"month" | "days">("month");
+  const [customDays, setCustomDays] = useState("15");
   const [startDate, setStartDate] = useState(() =>
     formatBogotaDate(Date.now())
   );
+  const [hasDebtBalance, setHasDebtBalance] = useState(false);
+  const [debtAddedCop, setDebtAddedCop] = useState("");
   const [notes, setNotes] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  async function loadAll() {
+  // Settle existing debt modal state
+  const [debtModalClient, setDebtModalClient] = useState<ClientItem | null>(
+    null
+  );
+  const [debtPayAmount, setDebtPayAmount] = useState("");
+  const [debtPayMethod, setDebtPayMethod] =
+    useState<PaymentRecord["paymentMethod"]>("efectivo");
+  const [debtPayNotes, setDebtPayNotes] = useState("");
+  const [debtIdempotencyKey, setDebtIdempotencyKey] = useState("");
+  const [debtSaving, setDebtSaving] = useState(false);
+  const [debtError, setDebtError] = useState<string | null>(null);
+
+  async function loadAll(pageNum = payPage) {
     setLoading(true);
     setError(null);
     try {
-      const [payRes, overdueRes, remindersRes, clientsRes] = await Promise.all([
-        apiFetch<{ payments: PaymentRecord[] }>("/api/admin/payments"),
-        apiFetch<{ overdue: ClientItem[] }>("/api/admin/payments/overdue"),
-        apiFetch<{
-          expiringSoon: ReminderClientItem[];
-          expired: ReminderClientItem[];
-        }>("/api/admin/payments/reminders"),
-        apiFetch<{ clients: ClientItem[] }>("/api/admin/clients"),
-      ]);
+      const [payRes, overdueRes, remindersRes, clientsRes, settingsRes] =
+        await Promise.all([
+          apiFetch<{
+            payments: PaymentRecord[];
+            pagination?: { page: number; totalPages: number };
+          }>(`/api/admin/payments?page=${pageNum}&limit=25`),
+          apiFetch<{ overdue: ClientItem[] }>("/api/admin/payments/overdue"),
+          apiFetch<{
+            expiringSoon: ReminderClientItem[];
+            expired: ReminderClientItem[];
+          }>("/api/admin/payments/reminders"),
+          apiFetch<{ clients: ClientItem[] }>(
+            "/api/admin/clients?limit=100"
+          ),
+          apiFetch<{ defaultMonthlyPriceCop: number }>(
+            "/api/admin/settings"
+          ),
+        ]);
       setPayments(payRes.payments);
+      if (payRes.pagination) {
+        setPayPage(payRes.pagination.page);
+        setPayTotalPages(payRes.pagination.totalPages);
+      }
       setOverdueClients(overdueRes.overdue);
       setRemindersExpiring(remindersRes.expiringSoon);
       setRemindersExpired(remindersRes.expired);
       setAllClients(clientsRes.clients);
+      setDefaultMonthlyPriceCop(settingsRes.defaultMonthlyPriceCop ?? 80000);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error cargando pagos");
     } finally {
@@ -159,30 +196,72 @@ export function AdminPaymentsPage({
   }
 
   function openRegisterModal(preselectedClientId?: number) {
-    setSelectedClientId(
-      preselectedClientId
-        ? String(preselectedClientId)
-        : allClients[0]
-          ? String(allClients[0].id)
-          : ""
+    setSelectedClientId(preselectedClientId ? String(preselectedClientId) : "");
+    setClientQuery("");
+    setAmountCop(
+      defaultMonthlyPriceCop > 0 ? String(defaultMonthlyPriceCop) : ""
     );
-    setAmountCop("");
     setPaymentMethod("efectivo");
+    setDurationMode("month");
+    setCustomDays("15");
     setStartDate(formatBogotaDate(Date.now()));
+    setHasDebtBalance(false);
+    setDebtAddedCop("");
     setNotes("");
     setIdempotencyKey(crypto.randomUUID());
     setFormError(null);
     setModalOpen(true);
   }
 
+  function openDebtModal(client: ClientItem) {
+    setDebtModalClient(client);
+    setDebtPayAmount(String(client.previousDebtCop));
+    setDebtPayMethod("efectivo");
+    setDebtPayNotes("");
+    setDebtIdempotencyKey(crypto.randomUUID());
+    setDebtError(null);
+  }
+
   const selectedClient = allClients.find(
     (c) => String(c.id) === selectedClientId
   );
 
+  const filteredModalClients = allClients.filter((c) => {
+    const q = clientQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.fullName.toLowerCase().includes(q) ||
+      c.documentNumber.toLowerCase().includes(q) ||
+      c.clientCode.toLowerCase().includes(q)
+    );
+  });
+
+  function handleAmountChange(val: string) {
+    setAmountCop(val);
+    const num = parseInt(val, 10);
+    if (
+      durationMode === "month" &&
+      defaultMonthlyPriceCop > 0 &&
+      Number.isFinite(num) &&
+      num > 0 &&
+      num < defaultMonthlyPriceCop
+    ) {
+      setHasDebtBalance(true);
+      setDebtAddedCop(String(defaultMonthlyPriceCop - num));
+    } else if (
+      Number.isFinite(num) &&
+      num >= defaultMonthlyPriceCop &&
+      hasDebtBalance
+    ) {
+      setHasDebtBalance(false);
+      setDebtAddedCop("");
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selectedClientId) {
-      setFormError("Selecciona un cliente");
+      setFormError("Busca y selecciona un cliente primero");
       return;
     }
     const parsedAmount = parseInt(amountCop, 10);
@@ -190,6 +269,13 @@ export function AdminPaymentsPage({
       setFormError("Ingresa un valor válido mayor a 0 en pesos colombianos");
       return;
     }
+    const durationDays =
+      durationMode === "month"
+        ? 30
+        : Math.max(1, parseInt(customDays || "1", 10) || 1);
+    const parsedDebt = hasDebtBalance
+      ? Math.max(0, parseInt(debtAddedCop || "0", 10) || 0)
+      : 0;
 
     setFormError(null);
     setSaving(true);
@@ -200,12 +286,16 @@ export function AdminPaymentsPage({
           clientId: Number(selectedClientId),
           amountCop: parsedAmount,
           paymentMethod,
+          durationDays,
+          debtAddedCop: parsedDebt,
           startDate:
             selectedClient?.membership.logicalState === "ACTIVA"
               ? undefined
               : startDate,
           idempotencyKey,
-          notes: notes.trim() || undefined,
+          notes:
+            notes.trim() ||
+            (durationDays !== 30 ? `Plan de ${durationDays} días` : undefined),
         }),
       });
       setModalOpen(false);
@@ -216,6 +306,39 @@ export function AdminPaymentsPage({
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSettleDebt(e: FormEvent) {
+    e.preventDefault();
+    if (!debtModalClient) return;
+    const parsedAmount = parseInt(debtPayAmount, 10);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setDebtError("Ingresa un valor válido mayor a 0");
+      return;
+    }
+
+    setDebtError(null);
+    setDebtSaving(true);
+    try {
+      await apiFetch("/api/admin/payments/settle-debt", {
+        method: "POST",
+        body: JSON.stringify({
+          clientId: debtModalClient.id,
+          amountCop: parsedAmount,
+          paymentMethod: debtPayMethod,
+          idempotencyKey: debtIdempotencyKey,
+          notes: debtPayNotes.trim() || undefined,
+        }),
+      });
+      setDebtModalClient(null);
+      await loadAll();
+    } catch (err) {
+      setDebtError(
+        err instanceof ApiError ? err.message : "Error registrando abono"
+      );
+    } finally {
+      setDebtSaving(false);
     }
   }
 
@@ -256,6 +379,34 @@ export function AdminPaymentsPage({
     URL.revokeObjectURL(url);
   }
 
+  const qLower = search.trim().toLowerCase();
+  const filteredPayments = payments.filter(
+    (p) =>
+      !qLower ||
+      p.clientName.toLowerCase().includes(qLower) ||
+      p.clientDocument.toLowerCase().includes(qLower) ||
+      p.clientCode.toLowerCase().includes(qLower)
+  );
+  const filteredOverdue = overdueClients.filter(
+    (c) =>
+      !qLower ||
+      c.fullName.toLowerCase().includes(qLower) ||
+      c.documentNumber.toLowerCase().includes(qLower) ||
+      c.clientCode.toLowerCase().includes(qLower)
+  );
+  const filteredExpiring = remindersExpiring.filter(
+    (c) =>
+      !qLower ||
+      c.fullName.toLowerCase().includes(qLower) ||
+      c.clientCode.toLowerCase().includes(qLower)
+  );
+  const filteredExpired = remindersExpired.filter(
+    (c) =>
+      !qLower ||
+      c.fullName.toLowerCase().includes(qLower) ||
+      c.clientCode.toLowerCase().includes(qLower)
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -264,7 +415,7 @@ export function AdminPaymentsPage({
             Pagos y Mensualidades
           </h1>
           <p className="text-sm text-slate-500">
-            Confirma pagos para activar o extender 30 días de membresía
+            Confirma pagos, abonos, planes por días y recordatorios
           </p>
         </div>
 
@@ -289,41 +440,54 @@ export function AdminPaymentsPage({
         </div>
       </div>
 
-      {/* Sub-tabs */}
-      <div className="inline-flex flex-wrap rounded-xl border border-slate-300 bg-white p-1 gap-1">
-        <button
-          onClick={() => setSubTab("history")}
-          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-            subTab === "history"
-              ? "bg-slate-900 text-white"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <CreditCard className="h-3.5 w-3.5" />
-          Historial ({payments.length})
-        </button>
-        <button
-          onClick={() => setSubTab("reminders")}
-          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-            subTab === "reminders"
-              ? "bg-slate-900 text-white"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <MessageCircle className="h-3.5 w-3.5" />
-          Recordatorios ({remindersExpiring.length + remindersExpired.length})
-        </button>
-        <button
-          onClick={() => setSubTab("overdue")}
-          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-            subTab === "overdue"
-              ? "bg-slate-900 text-white"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <AlertTriangle className="h-3.5 w-3.5" />
-          Vencidos y deudas ({overdueClients.length})
-        </button>
+      {/* Search + Sub-tabs */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap rounded-xl border border-slate-300 bg-white p-1 gap-1 self-start">
+          <button
+            onClick={() => setSubTab("history")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === "history"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <CreditCard className="h-3.5 w-3.5" />
+            Historial ({filteredPayments.length})
+          </button>
+          <button
+            onClick={() => setSubTab("reminders")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === "reminders"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            Recordatorios ({filteredExpiring.length + filteredExpired.length})
+          </button>
+          <button
+            onClick={() => setSubTab("overdue")}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === "overdue"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Vencidos y deudas ({filteredOverdue.length})
+          </button>
+        </div>
+
+        <div className="relative w-full md:w-72">
+          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filtrar por nombre, doc o código..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+        </div>
       </div>
 
       {error && (
@@ -339,14 +503,10 @@ export function AdminPaymentsPage({
         </div>
       ) : subTab === "history" ? (
         <div className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          {payments.length === 0 ? (
+          {filteredPayments.length === 0 ? (
             <div className="text-center py-12 px-4">
               <p className="text-sm font-medium text-slate-700">
-                No hay pagos registrados todavía
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Usa el botón "Registrar pago" para activar la primera
-                mensualidad de 30 días.
+                No hay pagos que coincidan
               </p>
             </div>
           ) : (
@@ -359,12 +519,12 @@ export function AdminPaymentsPage({
                       <th className="py-3 px-4">Cliente</th>
                       <th className="py-3 px-4">Valor</th>
                       <th className="py-3 px-4">Método</th>
-                      <th className="py-3 px-4">Vigencia (30 días)</th>
+                      <th className="py-3 px-4">Vigencia</th>
                       <th className="py-3 px-4">Confirmado por</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {payments.map((p) => (
+                    {filteredPayments.map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50/80">
                         <td className="py-3.5 px-4 text-xs text-slate-600">
                           {formatDateTimeBogota(p.paidAt)}
@@ -376,6 +536,11 @@ export function AdminPaymentsPage({
                           <p className="text-xs text-slate-500">
                             {p.clientCode} · Doc: {p.clientDocument}
                           </p>
+                          {p.notes && (
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {p.notes}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 font-bold text-emerald-700">
                           {formatCop(p.amountCop)}
@@ -401,13 +566,13 @@ export function AdminPaymentsPage({
               </div>
 
               <div className="md:hidden divide-y divide-slate-100">
-                {payments.map((p) => (
+                {filteredPayments.map((p) => (
                   <div key={p.id} className="p-4 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 text-sm truncate">
                         {p.clientName}
                       </span>
-                      <span className="font-bold text-emerald-700 text-sm">
+                      <span className="font-bold text-emerald-700 text-sm shrink-0">
                         {formatCop(p.amountCop)}
                       </span>
                     </div>
@@ -419,9 +584,36 @@ export function AdminPaymentsPage({
                       Vigencia: {formatDateBogota(p.periodStart)} →{" "}
                       {formatDateBogota(p.periodEnd)}
                     </p>
+                    {p.notes && (
+                      <p className="text-[11px] text-slate-500">{p.notes}</p>
+                    )}
                   </div>
                 ))}
               </div>
+              {payTotalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-600 border-t border-slate-200 px-4 py-3 bg-slate-50">
+                  <span>
+                    Página <strong>{payPage}</strong> de{" "}
+                    <strong>{payTotalPages}</strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      disabled={payPage <= 1}
+                      onClick={() => void loadAll(payPage - 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Anterior
+                    </button>
+                    <button
+                      disabled={payPage >= payTotalPages}
+                      onClick={() => void loadAll(payPage + 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Siguiente
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -439,63 +631,26 @@ export function AdminPaymentsPage({
                 </p>
               </div>
               <span className="rounded-full bg-amber-200/80 px-2.5 py-0.5 text-xs font-bold text-amber-950">
-                {remindersExpiring.length}
+                {filteredExpiring.length}
               </span>
             </div>
-            {remindersExpiring.length === 0 ? (
+            {filteredExpiring.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-8">
                 No hay mensualidades por vencer en los próximos 5 días.
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {remindersExpiring.map((c) => {
+                {filteredExpiring.map((c) => {
                   const waUrl = buildWhatsAppUrl(
                     c.phone,
                     `Hola ${c.fullName}, te saludamos de CAFMP Mulita Pérez. Tu mensualidad vence en ${c.daysLeft} día(s) (${formatDateBogota(c.expiresAt)}). ¡Renueva a tiempo para seguir entrenando y reservar tus clases!`
                   );
-                  function handleExportCsv() {
-    const header = [
-      "Fecha y hora",
-      "Codigo",
-      "Cliente",
-      "Documento",
-      "Valor COP",
-      "Metodo",
-      "Inicio vigencia",
-      "Vencimiento",
-      "Confirmado por",
-      "Notas",
-    ];
-    const rows = payments.map((p) => [
-      formatDateTimeBogota(p.paidAt),
-      p.clientCode,
-      `"${p.clientName.replace(/"/g, '""')}"`,
-      p.clientDocument,
-      String(p.amountCop),
-      METHOD_LABELS[p.paymentMethod],
-      formatDateBogota(p.periodStart),
-      formatDateBogota(p.periodEnd),
-      `"${p.confirmedByName.replace(/"/g, '""')}"`,
-      `"${(p.notes ?? "").replace(/"/g, '""')}"`,
-    ]);
-    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob(["\uFEFF" + csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `pagos-cafmp-${formatBogotaDate(Date.now())}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  return (
+                  return (
                     <div
                       key={c.id}
                       className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs text-slate-500">
                             {c.clientCode}
@@ -517,7 +672,7 @@ export function AdminPaymentsPage({
                           WhatsApp: {c.phone}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {waUrl && (
                           <a
                             href={waUrl}
@@ -561,63 +716,26 @@ export function AdminPaymentsPage({
                 </p>
               </div>
               <span className="rounded-full bg-red-200/80 px-2.5 py-0.5 text-xs font-bold text-red-950">
-                {remindersExpired.length}
+                {filteredExpired.length}
               </span>
             </div>
-            {remindersExpired.length === 0 ? (
+            {filteredExpired.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-8">
                 No hay clientes activos con mensualidad vencida.
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {remindersExpired.map((c) => {
+                {filteredExpired.map((c) => {
                   const waUrl = buildWhatsAppUrl(
                     c.phone,
                     `Hola ${c.fullName}, te saludamos de CAFMP Mulita Pérez. Tu mensualidad se encuentra vencida; renueva tu acceso para volver a reservar tus clases y seguir entrenando.`
                   );
-                  function handleExportCsv() {
-    const header = [
-      "Fecha y hora",
-      "Codigo",
-      "Cliente",
-      "Documento",
-      "Valor COP",
-      "Metodo",
-      "Inicio vigencia",
-      "Vencimiento",
-      "Confirmado por",
-      "Notas",
-    ];
-    const rows = payments.map((p) => [
-      formatDateTimeBogota(p.paidAt),
-      p.clientCode,
-      `"${p.clientName.replace(/"/g, '""')}"`,
-      p.clientDocument,
-      String(p.amountCop),
-      METHOD_LABELS[p.paymentMethod],
-      formatDateBogota(p.periodStart),
-      formatDateBogota(p.periodEnd),
-      `"${p.confirmedByName.replace(/"/g, '""')}"`,
-      `"${(p.notes ?? "").replace(/"/g, '""')}"`,
-    ]);
-    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob(["\uFEFF" + csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `pagos-cafmp-${formatBogotaDate(Date.now())}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  return (
+                  return (
                     <div
                       key={c.id}
                       className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs text-slate-500">
                             {c.clientCode}
@@ -641,7 +759,7 @@ export function AdminPaymentsPage({
                           WhatsApp: {c.phone}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {waUrl && (
                           <a
                             href={waUrl}
@@ -675,7 +793,7 @@ export function AdminPaymentsPage({
         </div>
       ) : (
         <div className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          {overdueClients.length === 0 ? (
+          {filteredOverdue.length === 0 ? (
             <div className="text-center py-12 px-4">
               <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
               <p className="text-sm font-medium text-slate-700">
@@ -684,13 +802,13 @@ export function AdminPaymentsPage({
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {overdueClients.map((c) => (
+              {filteredOverdue.map((c) => (
                 <div
                   key={c.id}
                   className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-semibold text-slate-500">
                         {c.clientCode}
                       </span>
@@ -704,17 +822,19 @@ export function AdminPaymentsPage({
                       {formatDateBogota(c.membership.expiresAt)}
                     </p>
                     {c.previousDebtCop > 0 && (
-                      <p className="text-xs text-amber-700 font-medium mt-0.5">
-                        Deuda histórica: {formatCop(c.previousDebtCop)}
+                      <p className="text-xs text-amber-700 font-semibold mt-0.5">
+                        Deuda pendiente: {formatCop(c.previousDebtCop)}
                         {c.debtNote ? ` (${c.debtNote})` : ""}
                       </p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {(() => {
                       const waUrl = buildWhatsAppUrl(
                         c.phone,
-                        `Hola ${c.fullName}, te saludamos de MulitaGym. Te recordamos que tu mensualidad se encuentra vencida; renueva tu acceso para seguir entrenando y reservar tus clases.`
+                        c.previousDebtCop > 0
+                          ? `Hola ${c.fullName}, te saludamos de CAFMP Mulita Pérez. Tienes un saldo pendiente de ${formatCop(c.previousDebtCop)}. ¡Contáctanos para ponerte al día!`
+                          : `Hola ${c.fullName}, te saludamos de CAFMP Mulita Pérez. Te recordamos que tu mensualidad se encuentra vencida; renueva tu acceso para seguir entrenando.`
                       );
                       return waUrl ? (
                         <a
@@ -728,6 +848,15 @@ export function AdminPaymentsPage({
                         </a>
                       ) : null;
                     })()}
+                    {c.previousDebtCop > 0 && (
+                      <button
+                        onClick={() => openDebtModal(c)}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-800 cursor-pointer"
+                      >
+                        <DollarSign className="h-3.5 w-3.5" />
+                        Abonar deuda
+                      </button>
+                    )}
                     <button
                       onClick={() => openRegisterModal(c.id)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
@@ -749,7 +878,7 @@ export function AdminPaymentsPage({
           <div className="w-full max-w-md rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden my-auto">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-lg font-bold text-slate-900">
-                Confirmar pago (30 días)
+                Confirmar pago
               </h2>
               <button
                 onClick={() => setModalOpen(false)}
@@ -767,23 +896,65 @@ export function AdminPaymentsPage({
                 </div>
               )}
 
+              {/* Searchable Client Picker */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Cliente *
                 </label>
-                <select
-                  required
-                  value={selectedClientId}
-                  onChange={(e) => setSelectedClientId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="">Selecciona un cliente...</option>
-                  {allClients.map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.clientCode} — {c.fullName} ({c.membership.logicalState})
-                    </option>
-                  ))}
-                </select>
+                {selectedClient ? (
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        {selectedClient.clientCode} — {selectedClient.fullName}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Doc: {selectedClient.documentNumber} ·{" "}
+                        {selectedClient.membership.logicalState}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClientId("")}
+                      className="text-xs font-semibold text-emerald-800 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Cambiar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="relative">
+                      <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={clientQuery}
+                        onChange={(e) => setClientQuery(e.target.value)}
+                        placeholder="Escribe nombre, documento o código..."
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+                      {filteredModalClients.length === 0 ? (
+                        <p className="text-xs text-slate-500 p-3 text-center">
+                          Sin resultados
+                        </p>
+                      ) : (
+                        filteredModalClients.slice(0, 25).map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSelectedClientId(String(c.id))}
+                            className="w-full text-left px-3 py-2 hover:bg-emerald-50 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="text-xs font-semibold text-slate-800 truncate">
+                              {c.clientCode} · {c.fullName} ({c.documentNumber})
+                            </span>
+                            <MembershipBadge state={c.membership.logicalState} />
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {selectedClient && (
@@ -803,13 +974,12 @@ export function AdminPaymentsPage({
                             selectedClient.membership.expiresAt
                           )}
                         </strong>
-                        . Al confirmar, se extenderá 30 días adicionales desde
-                        esa fecha.
+                        . Se extenderá desde esa fecha.
                       </>
                     ) : (
                       <>
-                        <strong>Activación desde hoy:</strong> al confirmar el
-                        pago, los 30 días comenzarán desde este momento.
+                        <strong>Activación:</strong> los días comenzarán desde la
+                        fecha de inicio seleccionada.
                       </>
                     )}
                   </div>
@@ -817,58 +987,135 @@ export function AdminPaymentsPage({
                   {selectedClient.previousDebtCop > 0 && (
                     <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">
                       <strong>Deuda histórica:</strong>{" "}
-                      {formatCop(selectedClient.previousDebtCop)}
-                      {selectedClient.debtNote
-                        ? ` — ${selectedClient.debtNote}`
-                        : ""}
-                      . Esto se conserva en el historial y no impide activar la
-                      nueva mensualidad.
+                      {formatCop(selectedClient.previousDebtCop)}. No impide esta
+                      renovación.
                     </div>
                   )}
                 </div>
               )}
 
+              {/* Duration Mode: 30 days vs custom days */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Valor recibido (COP) *
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Duración del acceso *
                 </label>
-                <input
-                  type="number"
-                  required
-                  min={1000}
-                  step={500}
-                  value={amountCop}
-                  onChange={(e) => setAmountCop(e.target.value)}
-                  placeholder="Ej. 80000"
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDurationMode("month")}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                      durationMode === "month"
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    Mes completo (30 días)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDurationMode("days")}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                      durationMode === "days"
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    Solo por días
+                  </button>
+                </div>
+                {durationMode === "days" && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={customDays}
+                      onChange={(e) => setCustomDays(e.target.value)}
+                      className="w-24 px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
+                    />
+                    <span className="text-xs text-slate-600">
+                      días de acceso (ej. 1, 7, 15)
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Método de pago *
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Valor recibido hoy (COP) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1000}
+                    step={500}
+                    value={amountCop}
+                    onChange={(e) => handleAmountChange(e.target.value)}
+                    placeholder="Ej. 80000"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Método de pago *
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) =>
+                      setPaymentMethod(
+                        e.target.value as PaymentRecord["paymentMethod"]
+                      )
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="efectivo">Efectivo</option>
+                    <option value="nequi">Nequi</option>
+                    <option value="daviplata">Daviplata</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="otros">Otros</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Partial Payment / Pending Debt Option */}
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hasDebtBalance}
+                    onChange={(e) => setHasDebtBalance(e.target.checked)}
+                    className="rounded border-amber-400 text-amber-600"
+                  />
+                  ¿Queda debiendo un saldo de este mes?
                 </label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) =>
-                    setPaymentMethod(
-                      e.target.value as PaymentRecord["paymentMethod"]
-                    )
-                  }
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="efectivo">Efectivo</option>
-                  <option value="nequi">Nequi</option>
-                  <option value="daviplata">Daviplata</option>
-                  <option value="transferencia">Transferencia</option>
-                  <option value="otros">Otros</option>
-                </select>
+                {hasDebtBalance && (
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-amber-900">
+                      Saldo que queda debiendo (COP)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={debtAddedCop}
+                      onChange={(e) => setDebtAddedCop(e.target.value)}
+                      placeholder="Ej. 30000"
+                      className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold"
+                    />
+                    <p className="text-[11px] text-amber-800">
+                      El Dashboard sumará solo lo recibido hoy; el saldo quedará
+                      en <strong>Vencidos y deudas</strong>.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {selectedClient?.membership.logicalState !== "ACTIVA" && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Fecha de inicio de vigencia (30 días) *
+                    Fecha de inicio de vigencia *
                   </label>
                   <input
                     type="date"
@@ -877,10 +1124,6 @@ export function AdminPaymentsPage({
                     onChange={(e) => setStartDate(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Si ya pagó hace días (ej. hace 13 días), pon esa fecha para
-                    que el sistema cuente los 30 días desde entonces.
-                  </p>
                 </div>
               )}
 
@@ -912,6 +1155,97 @@ export function AdminPaymentsPage({
                 >
                   {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                   Confirmar pago
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Settle Existing Debt Modal */}
+      {debtModalClient && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-sm rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">
+                Abonar deuda ({debtModalClient.clientCode})
+              </h2>
+              <button
+                onClick={() => setDebtModalClient(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSettleDebt} className="p-5 space-y-3.5">
+              {debtError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+                  {debtError}
+                </div>
+              )}
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+                <strong>{debtModalClient.fullName}</strong> debe{" "}
+                <strong>{formatCop(debtModalClient.previousDebtCop)}</strong>.
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Valor que abona hoy (COP) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={500}
+                  step={500}
+                  value={debtPayAmount}
+                  onChange={(e) => setDebtPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Método *
+                </label>
+                <select
+                  value={debtPayMethod}
+                  onChange={(e) =>
+                    setDebtPayMethod(
+                      e.target.value as PaymentRecord["paymentMethod"]
+                    )
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                >
+                  <option value="efectivo">Efectivo</option>
+                  <option value="nequi">Nequi</option>
+                  <option value="daviplata">Daviplata</option>
+                  <option value="transferencia">Transferencia</option>
+                  <option value="otros">Otros</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nota (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={debtPayNotes}
+                  onChange={(e) => setDebtPayNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDebtModalClient(null)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={debtSaving}
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  {debtSaving ? "Guardando..." : "Confirmar abono"}
                 </button>
               </div>
             </form>

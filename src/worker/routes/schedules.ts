@@ -7,6 +7,7 @@ import type { AppVariables, Env } from "../types";
 import { requireAuth, requireRole } from "../lib/auth";
 import { logAudit } from "../lib/audit";
 import { generateUpcomingSessions } from "../lib/sessions";
+import { getOrgSettings } from "../lib/orgSettings";
 import { addDaysMs, formatBogotaDate } from "@/shared/time";
 
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -42,6 +43,12 @@ const settingsSchema = z.object({
     .trim()
     .max(20, "Número de WhatsApp demasiado largo")
     .optional(),
+  defaultMonthlyPriceCop: z
+    .number()
+    .int()
+    .min(0, "Valor inválido")
+    .max(10_000_000, "Valor demasiado alto")
+    .optional(),
 });
 
 export const adminSchedulesRoutes = new Hono<{
@@ -52,10 +59,12 @@ export const adminSchedulesRoutes = new Hono<{
 adminSchedulesRoutes.use("*", requireAuth, requireRole("admin"));
 
 adminSchedulesRoutes.get("/", async (c) => {
+  const adminUser = c.get("user");
   const db = drizzle(c.env.DB, { schema });
   const rows = await db
     .select()
     .from(schema.classSchedules)
+    .where(eq(schema.classSchedules.organizationId, adminUser.organizationId))
     .orderBy(asc(schema.classSchedules.startTime), asc(schema.classSchedules.id))
     .all();
 
@@ -68,17 +77,15 @@ adminSchedulesRoutes.get("/", async (c) => {
 });
 
 adminSchedulesRoutes.get("/settings", async (c) => {
+  const adminUser = c.get("user");
   const db = drizzle(c.env.DB, { schema });
-  const rows = await db.select().from(schema.appSettings).all();
-  const map = new Map(rows.map((r) => [r.key, r.value]));
-
-  return c.json({
-    cancellationHoursBefore: Number(map.get("cancellation_hours_before") ?? 2),
-    gymWhatsapp: map.get("gym_whatsapp") ?? "3115412303",
-  });
+  const settings = await getOrgSettings(db, adminUser.organizationId);
+  return c.json(settings);
 });
 
 adminSchedulesRoutes.put("/settings", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const body = await c.req.json().catch(() => null);
   const parsed = settingsSchema.safeParse(body);
   if (!parsed.success) {
@@ -90,52 +97,48 @@ adminSchedulesRoutes.put("/settings", async (c) => {
 
   const now = Date.now();
   const db = drizzle(c.env.DB, { schema });
-  await db
-    .insert(schema.appSettings)
-    .values({
-      key: "cancellation_hours_before",
-      value: String(parsed.data.cancellationHoursBefore),
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: schema.appSettings.key,
-      set: {
-        value: String(parsed.data.cancellationHoursBefore),
-        updatedAt: now,
-      },
-    });
-
   const cleanWhatsapp = (parsed.data.gymWhatsapp ?? "").replace(/[^\d+]/g, "");
-  await db
-    .insert(schema.appSettings)
-    .values({
-      key: "gym_whatsapp",
-      value: cleanWhatsapp,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: schema.appSettings.key,
-      set: {
-        value: cleanWhatsapp,
-        updatedAt: now,
-      },
-    });
+  const priceCop = parsed.data.defaultMonthlyPriceCop ?? 80000;
 
-  const adminUser = c.get("user");
+  for (const pair of [
+    { key: "cancellation_hours_before", value: String(parsed.data.cancellationHoursBefore) },
+    { key: "gym_whatsapp", value: cleanWhatsapp },
+    { key: "default_monthly_price_cop", value: String(priceCop) },
+  ]) {
+    await db
+      .insert(schema.organizationSettings)
+      .values({
+        organizationId: orgId,
+        key: pair.key,
+        value: pair.value,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [
+          schema.organizationSettings.organizationId,
+          schema.organizationSettings.key,
+        ],
+        set: { value: pair.value, updatedAt: now },
+      });
+  }
+
   await logAudit(db, {
+    organizationId: orgId,
     actorUserId: adminUser.id,
     action: "SETTINGS_UPDATED",
-    entityType: "app_settings",
-    entityId: "gym_settings",
+    entityType: "organization_settings",
+    entityId: orgId,
     details: {
       cancellationHoursBefore: parsed.data.cancellationHoursBefore,
       gymWhatsapp: cleanWhatsapp,
+      defaultMonthlyPriceCop: priceCop,
     },
   });
 
   return c.json({
     cancellationHoursBefore: parsed.data.cancellationHoursBefore,
     gymWhatsapp: cleanWhatsapp,
+    defaultMonthlyPriceCop: priceCop,
   });
 });
 
@@ -154,9 +157,13 @@ adminSchedulesRoutes.post("/", async (c) => {
   const now = Date.now();
   const db = drizzle(c.env.DB, { schema });
 
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
+
   const inserted = await db
     .insert(schema.classSchedules)
     .values({
+      organizationId: orgId,
       name: data.name,
       daysOfWeek: JSON.stringify(uniqueDays),
       startTime: data.startTime,
@@ -169,10 +176,10 @@ adminSchedulesRoutes.post("/", async (c) => {
     .returning()
     .get();
 
-  await generateUpcomingSessions(db, 14, now);
+  await generateUpcomingSessions(db, 14, now, orgId);
 
-  const adminUser = c.get("user");
   await logAudit(db, {
+    organizationId: orgId,
     actorUserId: adminUser.id,
     action: "SCHEDULE_CREATED",
     entityType: "class_schedule",
@@ -212,11 +219,17 @@ adminSchedulesRoutes.put("/:id", async (c) => {
     );
   }
 
+  const adminUser = c.get("user");
   const db = drizzle(c.env.DB, { schema });
   const existing = await db
     .select()
     .from(schema.classSchedules)
-    .where(eq(schema.classSchedules.id, scheduleId))
+    .where(
+      and(
+        eq(schema.classSchedules.id, scheduleId),
+        eq(schema.classSchedules.organizationId, adminUser.organizationId)
+      )
+    )
     .get();
 
   if (!existing) {
@@ -257,11 +270,11 @@ adminSchedulesRoutes.put("/:id", async (c) => {
     );
 
   if (data.isActive) {
-    await generateUpcomingSessions(db, 14, now);
+    await generateUpcomingSessions(db, 14, now, adminUser.organizationId);
   }
 
-  const adminUser = c.get("user");
   await logAudit(db, {
+    organizationId: adminUser.organizationId,
     actorUserId: adminUser.id,
     action: "SCHEDULE_UPDATED",
     entityType: "class_schedule",
@@ -278,9 +291,11 @@ adminSchedulesRoutes.put("/:id", async (c) => {
 });
 
 adminSchedulesRoutes.get("/sessions", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
-  await generateUpcomingSessions(db, 14, now);
+  await generateUpcomingSessions(db, 14, now, orgId);
 
   const fromDate = c.req.query("from") || formatBogotaDate(now);
   const toDate = c.req.query("to") || formatBogotaDate(addDaysMs(now, 13));
@@ -290,6 +305,7 @@ adminSchedulesRoutes.get("/sessions", async (c) => {
     .from(schema.classSessions)
     .where(
       and(
+        eq(schema.classSessions.organizationId, orgId),
         gte(schema.classSessions.sessionDate, fromDate),
         lte(schema.classSessions.sessionDate, toDate)
       )
@@ -321,6 +337,7 @@ adminSchedulesRoutes.get("/sessions/:sessionId/reservations", async (c) => {
     .select({
       id: schema.reservations.id,
       status: schema.reservations.status,
+      attended: schema.reservations.attended,
       reservedAt: schema.reservations.reservedAt,
       cancelledAt: schema.reservations.cancelledAt,
       cancellationReason: schema.reservations.cancellationReason,
@@ -384,6 +401,82 @@ adminSchedulesRoutes.post("/reservations/:reservationId/cancel", async (c) => {
       sessionId: reservation.sessionId,
       clientId: reservation.clientId,
     },
+  });
+
+  return c.json({ ok: true });
+});
+
+adminSchedulesRoutes.post(
+  "/reservations/:reservationId/attendance",
+  async (c) => {
+    const reservationId = Number(c.req.param("reservationId"));
+    if (!Number.isInteger(reservationId) || reservationId <= 0) {
+      return c.json({ error: "ID de reserva inválido" }, 400);
+    }
+
+    const db = drizzle(c.env.DB, { schema });
+    const reservation = await db
+      .select()
+      .from(schema.reservations)
+      .where(eq(schema.reservations.id, reservationId))
+      .get();
+
+    if (!reservation || reservation.status !== "confirmed") {
+      return c.json({ error: "Reserva confirmada no encontrada" }, 404);
+    }
+
+    const nextAttended = !reservation.attended;
+    await db
+      .update(schema.reservations)
+      .set({ attended: nextAttended })
+      .where(eq(schema.reservations.id, reservationId));
+
+    const adminUser = c.get("user");
+    await logAudit(db, {
+      actorUserId: adminUser.id,
+      action: "RESERVATION_ATTENDANCE_UPDATED",
+      entityType: "reservation",
+      entityId: reservationId,
+      details: { attended: nextAttended },
+    });
+
+    return c.json({ ok: true, attended: nextAttended });
+  }
+);
+
+adminSchedulesRoutes.delete("/:id", async (c) => {
+  const scheduleId = Number(c.req.param("id"));
+  if (!Number.isInteger(scheduleId) || scheduleId <= 0) {
+    return c.json({ error: "ID de horario inválido" }, 400);
+  }
+
+  const adminUser = c.get("user");
+  const db = drizzle(c.env.DB, { schema });
+  const existing = await db
+    .select()
+    .from(schema.classSchedules)
+    .where(
+      and(
+        eq(schema.classSchedules.id, scheduleId),
+        eq(schema.classSchedules.organizationId, adminUser.organizationId)
+      )
+    )
+    .get();
+  if (!existing) {
+    return c.json({ error: "Horario no encontrado" }, 404);
+  }
+
+  await db
+    .delete(schema.classSchedules)
+    .where(eq(schema.classSchedules.id, scheduleId));
+
+  await logAudit(db, {
+    organizationId: adminUser.organizationId,
+    actorUserId: adminUser.id,
+    action: "SCHEDULE_DELETED",
+    entityType: "class_schedule",
+    entityId: scheduleId,
+    details: { name: existing.name },
   });
 
   return c.json({ ok: true });

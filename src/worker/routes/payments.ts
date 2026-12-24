@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
@@ -32,6 +32,34 @@ const createPaymentSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de inicio inválida (YYYY-MM-DD)")
     .optional(),
+  durationDays: z
+    .number()
+    .int()
+    .min(1, "Mínimo 1 día")
+    .max(365, "Máximo 365 días")
+    .default(MEMBERSHIP_DAYS),
+  debtAddedCop: z.number().int().min(0).default(0),
+  debtNote: z.string().trim().max(300).optional(),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8, "Llave de idempotencia requerida"),
+  notes: z.string().trim().max(300).optional(),
+});
+
+const settleDebtSchema = z.object({
+  clientId: z.number().int().positive("Cliente inválido"),
+  amountCop: z
+    .number()
+    .int("El valor debe ser un número entero en pesos")
+    .positive("El abono debe ser mayor a 0"),
+  paymentMethod: z.enum([
+    "efectivo",
+    "nequi",
+    "daviplata",
+    "transferencia",
+    "otros",
+  ]),
   idempotencyKey: z
     .string()
     .trim()
@@ -47,13 +75,35 @@ export const adminPaymentsRoutes = new Hono<{
 adminPaymentsRoutes.use("*", requireAuth, requireRole("admin"));
 
 /**
- * List confirmed payment history (never deleted).
+ * List confirmed payment history (paginated, scoped by organizationId).
  */
 adminPaymentsRoutes.get("/", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const clientIdParam = c.req.query("clientId");
+  const page = Math.max(1, parseInt(c.req.query("page") ?? "1", 10) || 1);
+  const limit = Math.min(
+    100,
+    Math.max(1, parseInt(c.req.query("limit") ?? "25", 10) || 25)
+  );
+  const offset = (page - 1) * limit;
   const db = drizzle(c.env.DB, { schema });
 
-  const baseQuery = db
+  const whereClause = clientIdParam
+    ? and(
+        eq(schema.payments.organizationId, orgId),
+        eq(schema.payments.clientId, Number(clientIdParam))
+      )
+    : eq(schema.payments.organizationId, orgId);
+
+  const countRow = await db
+    .select({ total: sql<number>`count(*)` })
+    .from(schema.payments)
+    .where(whereClause)
+    .get();
+  const total = Number(countRow?.total ?? 0);
+
+  const rows = await db
     .select({
       id: schema.payments.id,
       clientId: schema.payments.clientId,
@@ -74,30 +124,42 @@ adminPaymentsRoutes.get("/", async (c) => {
     .innerJoin(
       schema.users,
       eq(schema.payments.confirmedByUserId, schema.users.id)
-    );
+    )
+    .where(whereClause)
+    .orderBy(desc(schema.payments.paidAt), desc(schema.payments.id))
+    .limit(limit)
+    .offset(offset)
+    .all();
 
-  const rows = clientIdParam
-    ? await baseQuery
-        .where(eq(schema.payments.clientId, Number(clientIdParam)))
-        .orderBy(desc(schema.payments.paidAt), desc(schema.payments.id))
-        .all()
-    : await baseQuery
-        .orderBy(desc(schema.payments.paidAt), desc(schema.payments.id))
-        .all();
-
-  return c.json({ payments: rows });
+  return c.json({
+    payments: rows,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
 });
 
 /**
- * List clients with expired memberships or historical debt.
+ * List non-archived clients with expired memberships or historical debt.
  */
 adminPaymentsRoutes.get("/overdue", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
 
   const allClients = await db
     .select()
     .from(schema.clients)
+    .where(
+      and(
+        eq(schema.clients.organizationId, orgId),
+        isNull(schema.clients.archivedAt)
+      )
+    )
     .orderBy(desc(schema.clients.id))
     .all();
 
@@ -108,6 +170,7 @@ adminPaymentsRoutes.get("/overdue", async (c) => {
       expiresAt: schema.memberships.expiresAt,
     })
     .from(schema.memberships)
+    .where(eq(schema.memberships.organizationId, orgId))
     .orderBy(desc(schema.memberships.expiresAt))
     .all();
 
@@ -135,7 +198,9 @@ adminPaymentsRoutes.get("/overdue", async (c) => {
     }))
     .filter(
       (c) =>
-        c.membership.logicalState === "VENCIDA" || c.previousDebtCop > 0
+        c.membership.logicalState === "VENCIDA" ||
+        c.membership.logicalState === "PENDIENTE" ||
+        c.previousDebtCop > 0
     );
 
   return c.json({ overdue });
@@ -148,6 +213,8 @@ adminPaymentsRoutes.get("/overdue", async (c) => {
  * Tracks whether a WhatsApp reminder was already marked sent today (America/Bogota).
  */
 adminPaymentsRoutes.get("/reminders", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
   const todayStartMs = bogotaDateTimeToEpochMs(formatBogotaDate(now), "00:00");
@@ -156,7 +223,13 @@ adminPaymentsRoutes.get("/reminders", async (c) => {
   const activeClients = await db
     .select()
     .from(schema.clients)
-    .where(eq(schema.clients.status, "active"))
+    .where(
+      and(
+        eq(schema.clients.organizationId, orgId),
+        eq(schema.clients.status, "active"),
+        isNull(schema.clients.archivedAt)
+      )
+    )
     .orderBy(desc(schema.clients.id))
     .all();
 
@@ -167,6 +240,7 @@ adminPaymentsRoutes.get("/reminders", async (c) => {
       expiresAt: schema.memberships.expiresAt,
     })
     .from(schema.memberships)
+    .where(eq(schema.memberships.organizationId, orgId))
     .orderBy(desc(schema.memberships.expiresAt))
     .all();
 
@@ -346,7 +420,7 @@ adminPaymentsRoutes.post("/", async (c) => {
     periodStart = now;
   }
 
-  const periodEnd = addDaysMs(periodStart, MEMBERSHIP_DAYS);
+  const periodEnd = addDaysMs(periodStart, data.durationDays);
 
   // 4. Insert payment (unique idempotency_key enforces atomicity at DB level too)
   let insertedPayment;
@@ -354,6 +428,7 @@ adminPaymentsRoutes.post("/", async (c) => {
     insertedPayment = await db
       .insert(schema.payments)
       .values({
+        organizationId: adminUser.organizationId,
         clientId: client.id,
         amountCop: data.amountCop,
         paymentMethod: data.paymentMethod,
@@ -378,6 +453,7 @@ adminPaymentsRoutes.post("/", async (c) => {
   const insertedMembership = await db
     .insert(schema.memberships)
     .values({
+      organizationId: adminUser.organizationId,
       clientId: client.id,
       startsAt: periodStart,
       expiresAt: periodEnd,
@@ -387,6 +463,19 @@ adminPaymentsRoutes.post("/", async (c) => {
     })
     .returning()
     .get();
+
+  // 6. If client left a pending balance on this payment, add it to previousDebtCop
+  if (data.debtAddedCop > 0) {
+    const newDebt = client.previousDebtCop + data.debtAddedCop;
+    await db
+      .update(schema.clients)
+      .set({
+        previousDebtCop: newDebt,
+        debtNote: data.debtNote || client.debtNote || "Saldo pendiente de mensualidad",
+        updatedAt: now,
+      })
+      .where(eq(schema.clients.id, client.id));
+  }
 
   await logAudit(db, {
     actorUserId: adminUser.id,
@@ -398,6 +487,8 @@ adminPaymentsRoutes.post("/", async (c) => {
       clientCode: client.clientCode,
       amountCop: data.amountCop,
       paymentMethod: data.paymentMethod,
+      durationDays: data.durationDays,
+      debtAddedCop: data.debtAddedCop,
       periodStart,
       periodEnd,
       extendedFromActive: isCurrentlyValid,
@@ -415,4 +506,87 @@ adminPaymentsRoutes.post("/", async (c) => {
     },
     201
   );
+});
+
+/**
+ * Settle or partially pay an existing client debt without altering membership dates.
+ */
+adminPaymentsRoutes.post("/settle-debt", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = settleDebtSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? "Datos inválidos" },
+      400
+    );
+  }
+
+  const data = parsed.data;
+  const db = drizzle(c.env.DB, { schema });
+  const adminUser = c.get("user");
+
+  const existingPayment = await db
+    .select({ id: schema.payments.id })
+    .from(schema.payments)
+    .where(eq(schema.payments.idempotencyKey, data.idempotencyKey))
+    .get();
+  if (existingPayment) {
+    return c.json({ error: "Este abono ya fue registrado anteriormente" }, 409);
+  }
+
+  const client = await db
+    .select()
+    .from(schema.clients)
+    .where(eq(schema.clients.id, data.clientId))
+    .get();
+  if (!client) {
+    return c.json({ error: "Cliente no encontrado" }, 404);
+  }
+
+  const now = Date.now();
+  const remainingDebt = Math.max(0, client.previousDebtCop - data.amountCop);
+  const noteText = data.notes
+    ? `Abono a deuda: ${data.notes}`
+    : "Abono a deuda pendiente";
+
+  const insertedPayment = await db
+    .insert(schema.payments)
+    .values({
+      organizationId: adminUser.organizationId,
+      clientId: client.id,
+      amountCop: data.amountCop,
+      paymentMethod: data.paymentMethod,
+      paidAt: now,
+      periodStart: now,
+      periodEnd: now,
+      confirmedByUserId: adminUser.id,
+      idempotencyKey: data.idempotencyKey,
+      notes: noteText,
+      createdAt: now,
+    })
+    .returning()
+    .get();
+
+  await db
+    .update(schema.clients)
+    .set({
+      previousDebtCop: remainingDebt,
+      debtNote: remainingDebt === 0 ? null : client.debtNote,
+      updatedAt: now,
+    })
+    .where(eq(schema.clients.id, client.id));
+
+  await logAudit(db, {
+    actorUserId: adminUser.id,
+    action: "DEBT_SETTLED",
+    entityType: "client",
+    entityId: client.id,
+    details: {
+      paymentId: insertedPayment.id,
+      paidCop: data.amountCop,
+      remainingDebt,
+    },
+  });
+
+  return c.json({ payment: insertedPayment, remainingDebt }, 201);
 });

@@ -1,9 +1,28 @@
 export interface AuthUser {
   id: number;
+  organizationId: number;
   email: string;
   role: "admin" | "client";
   fullName: string;
   clientId?: number;
+}
+
+export interface PublicOrgInfo {
+  id: number;
+  slug: string;
+  name: string;
+  subtitle: string;
+  logoUrl: string;
+  bannerUrl: string;
+  facebookUrl: string;
+  facebookLabel: string;
+  instagramUrl: string;
+  instagramLabel: string;
+}
+
+export interface OrgCapabilities {
+  googleLoginEnabled: boolean;
+  emailResetEnabled: boolean;
 }
 
 export class ApiError extends Error {

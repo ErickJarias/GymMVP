@@ -17,8 +17,13 @@ import {
   Smartphone,
   X,
 } from "lucide-react";
-import { apiFetch, ApiError, type AuthUser } from "../../lib/api";
-import { formatDateBogota } from "../../lib/format";
+import {
+  apiFetch,
+  ApiError,
+  type AuthUser,
+  type PublicOrgInfo,
+} from "../../lib/api";
+import { formatCop, formatDateBogota } from "../../lib/format";
 import { buildWhatsAppUrl } from "../../lib/whatsapp";
 import { getTodayTip } from "../../lib/tips";
 import { ChangePasswordModal } from "../../components/ChangePasswordModal";
@@ -42,6 +47,8 @@ interface PortalSummary {
     fullName: string;
     status: "active" | "inactive";
     enrolledAt: string;
+    previousDebtCop?: number;
+    debtNote?: string | null;
   };
   membership: {
     logicalState: LogicalMembershipState;
@@ -103,10 +110,15 @@ function buildWeekDays(): { dateStr: string; label: string; dayNum: string }[] {
 
 interface ClientPortalPageProps {
   user: AuthUser;
+  org: PublicOrgInfo;
   onLogout: () => void;
 }
 
-export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
+export function ClientPortalPage({
+  user,
+  org,
+  onLogout,
+}: ClientPortalPageProps) {
   const [tab, setTab] = useState<"home" | "classes">("home");
   const [summary, setSummary] = useState<PortalSummary | null>(null);
   const [sessions, setSessions] = useState<PortalSession[]>([]);
@@ -246,26 +258,26 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
   const minNoticeMs = (summary?.cancellationHoursBefore ?? 2) * 3600 * 1000;
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col pb-20 sm:pb-8">
+    <div className="min-h-screen bg-slate-100 flex flex-col pb-20 sm:pb-8 overflow-x-hidden">
       {/* Sporty Dark Header */}
-      <header className="bg-zinc-950 text-white px-4 h-16 flex items-center justify-between sticky top-0 z-30 shadow-md">
-        <div className="flex items-center gap-2.5">
+      <header className="bg-zinc-950 text-white px-3 sm:px-4 h-16 flex items-center justify-between gap-2 sticky top-0 z-30 shadow-md">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <img
-            src="/logo-cafmp.jpg"
-            alt="CAFMP"
-            className="h-9 w-9 rounded-xl object-cover ring-1 ring-emerald-500/50 bg-black"
+            src={org.logoUrl}
+            alt={org.name}
+            className="h-9 w-9 rounded-xl object-cover ring-1 ring-emerald-500/50 bg-black shrink-0"
           />
-          <div>
-            <span className="font-extrabold tracking-tight block leading-none">
-              CAFMP
+          <div className="min-w-0">
+            <span className="font-extrabold tracking-tight block leading-none truncate">
+              {org.name}
             </span>
-            <span className="text-[11px] text-emerald-400 font-semibold">
-              Mulita Pérez · {summary?.client.clientCode ?? "Atleta"}
+            <span className="text-[11px] text-emerald-400 font-semibold block truncate">
+              {summary?.client.clientCode ?? "Atleta"}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div className="hidden sm:flex items-center gap-1 mr-1">
             <button
               onClick={() => setTab("home")}
@@ -292,28 +304,29 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
           {!isStandalone && (
             <button
               onClick={() => void handleInstallApp()}
-              className="inline-flex items-center gap-1 rounded-lg bg-lime-400 text-zinc-950 px-2.5 py-1.5 text-xs font-bold hover:bg-lime-300 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg bg-lime-400 text-zinc-950 px-2 sm:px-2.5 py-1.5 text-xs font-bold hover:bg-lime-300 cursor-pointer"
             >
-              <Download className="h-3.5 w-3.5" />
-              Instalar
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xs:inline sm:inline">Instalar</span>
             </button>
           )}
 
           <button
             onClick={() => setPasswordModalOpen(true)}
             title="Cambiar contraseña"
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
           >
-            <KeyRound className="h-3.5 w-3.5" />
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Clave</span>
           </button>
 
           <button
             onClick={onLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+            title="Cerrar sesión"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 sm:px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
           >
-            <LogOut className="h-3.5 w-3.5" />
-            Salir
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Salir</span>
           </button>
         </div>
       </header>
@@ -400,6 +413,25 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
                     </div>
                   )}
                 </div>
+              ) : membershipState === "PENDIENTE" ? (
+                <div className="rounded-2xl bg-amber-500/15 border border-amber-400/30 p-4 text-xs text-amber-100 space-y-3 relative z-10">
+                  <p className="font-medium leading-relaxed">
+                    Tu cuenta está lista, pero aún no tienes una mensualidad
+                    activa. Contacta al administrador del gimnasio para activar
+                    tu primer mes y empezar a reservar clases.
+                  </p>
+                  {gymWaUrl && (
+                    <a
+                      href={gymWaUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold py-2.5 px-4 text-xs transition-colors"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      Escribir por WhatsApp al gimnasio
+                    </a>
+                  )}
+                </div>
               ) : membershipState === "VENCIDA" ? (
                 <div className="rounded-2xl bg-red-500/15 border border-red-400/30 p-4 text-xs text-red-200 space-y-3 relative z-10">
                   <p className="font-medium leading-relaxed">
@@ -433,6 +465,20 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
                 <CalendarDays className="h-4 w-4" />
                 Consultar clases disponibles
               </button>
+
+              {(summary?.client.previousDebtCop ?? 0) > 0 && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-400/35 p-3 text-xs text-amber-200 relative z-10 flex items-center justify-between gap-2">
+                  <span>
+                    Saldo pendiente por pagar:{" "}
+                    <strong className="text-white">
+                      {formatCop(summary!.client.previousDebtCop!)}
+                    </strong>
+                    {summary?.client.debtNote
+                      ? ` (${summary.client.debtNote})`
+                      : ""}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Daily Tip / Motivation Card */}
@@ -526,11 +572,17 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
           /* Classes Weekly Calendar Tab */
           <div className="space-y-4">
             {!isMembershipActive && (
-              <div className="rounded-2xl bg-red-50 border border-red-200 p-4 text-xs text-red-800 font-medium space-y-2.5">
+              <div
+                className={`rounded-2xl border p-4 text-xs font-medium space-y-2.5 ${
+                  membershipState === "PENDIENTE"
+                    ? "bg-amber-50 border-amber-200 text-amber-900"
+                    : "bg-red-50 border-red-200 text-red-800"
+                }`}
+              >
                 <p className="leading-relaxed">
-                  Tu mensualidad se encuentra vencida. Contacta al administrador
-                  del gimnasio para renovar tu acceso y volver a reservar
-                  clases.
+                  {membershipState === "PENDIENTE"
+                    ? "Aún no tienes una mensualidad activa. Contacta al administrador del gimnasio para activar tu acceso y empezar a reservar clases."
+                    : "Tu mensualidad se encuentra vencida. Contacta al administrador del gimnasio para renovar tu acceso y volver a reservar clases."}
                 </p>
                 {gymWaUrl && (
                   <a
@@ -540,7 +592,9 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white font-bold px-3.5 py-2 text-xs"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
-                    Renovar por WhatsApp
+                    {membershipState === "PENDIENTE"
+                      ? "Activar por WhatsApp"
+                      : "Renovar por WhatsApp"}
                   </a>
                 )}
               </div>
@@ -635,32 +689,38 @@ export function ClientPortalPage({ user, onLogout }: ClientPortalPageProps) {
 
         <footer className="pt-2 pb-4 text-center text-[11px] text-slate-500 space-y-2">
           <p className="font-semibold text-slate-600">
-            Centro de Acondicionamiento Físico Mulita Pérez
+            {org.subtitle || org.name}
           </p>
-          <div className="flex items-center justify-center gap-3">
-            <a
-              href="https://www.facebook.com/search/top?q=COACH%20MULITA"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50"
-            >
-              <svg className="h-3.5 w-3.5 text-[#1877F2]" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M22 12c0-5.523-4.477-10-10-10S2 6.477 2 12c0 4.991 3.657 9.128 8.438 9.878v-6.987h-2.54V12h2.54V9.797c0-2.506 1.492-3.89 3.777-3.89 1.094 0 2.238.195 2.238.195v2.46h-1.26c-1.243 0-1.63.771-1.63 1.562V12h2.773l-.443 2.89h-2.33v6.988C18.343 21.128 22 16.991 22 12z" />
-              </svg>
-              COACH MULITA
-            </a>
-            <a
-              href="https://www.instagram.com/coach.mulitaperez/"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-pink-50"
-            >
-              <svg className="h-3.5 w-3.5 text-[#E4405F]" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M7.75 2h8.5A5.75 5.75 0 0 1 22 7.75v8.5A5.75 5.75 0 0 1 16.25 22h-8.5A5.75 5.75 0 0 1 2 16.25v-8.5A5.75 5.75 0 0 1 7.75 2zm0 1.75A4 4 0 0 0 3.75 7.75v8.5a4 4 0 0 0 4 4h8.5a4 4 0 0 0 4-4v-8.5a4 4 0 0 0-4-4h-8.5zm8.75 2a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 1.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5z" />
-              </svg>
-              @coach.mulitaperez
-            </a>
-          </div>
+          {(org.facebookUrl || org.instagramUrl) && (
+            <div className="flex items-center justify-center gap-3">
+              {org.facebookUrl && (
+                <a
+                  href={org.facebookUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50"
+                >
+                  <svg className="h-3.5 w-3.5 text-[#1877F2]" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M22 12c0-5.523-4.477-10-10-10S2 6.477 2 12c0 4.991 3.657 9.128 8.438 9.878v-6.987h-2.54V12h2.54V9.797c0-2.506 1.492-3.89 3.777-3.89 1.094 0 2.238.195 2.238.195v2.46h-1.26c-1.243 0-1.63.771-1.63 1.562V12h2.773l-.443 2.89h-2.33v6.988C18.343 21.128 22 16.991 22 12z" />
+                  </svg>
+                  {org.facebookLabel || "Facebook"}
+                </a>
+              )}
+              {org.instagramUrl && (
+                <a
+                  href={org.instagramUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-pink-50"
+                >
+                  <svg className="h-3.5 w-3.5 text-[#E4405F]" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M7.75 2h8.5A5.75 5.75 0 0 1 22 7.75v8.5A5.75 5.75 0 0 1 16.25 22h-8.5A5.75 5.75 0 0 1 2 16.25v-8.5A5.75 5.75 0 0 1 7.75 2zm0 1.75A4 4 0 0 0 3.75 7.75v8.5a4 4 0 0 0 4 4h8.5a4 4 0 0 0 4-4v-8.5a4 4 0 0 0-4-4h-8.5zm8.75 2a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 1.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5z" />
+                  </svg>
+                  {org.instagramLabel || "Instagram"}
+                </a>
+              )}
+            </div>
+          )}
           <div className="pt-1">
             <PoweredByFutea />
           </div>

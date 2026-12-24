@@ -6,25 +6,53 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
+export const organizations = sqliteTable("organizations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  subtitle: text("subtitle").notNull().default(""),
+  logoUrl: text("logo_url").notNull().default("/logo-cafmp.jpg"),
+  bannerUrl: text("banner_url").notNull().default("/banner-cafmp.jpg"),
+  facebookUrl: text("facebook_url").notNull().default(""),
+  facebookLabel: text("facebook_label").notNull().default(""),
+  instagramUrl: text("instagram_url").notNull().default(""),
+  instagramLabel: text("instagram_label").notNull().default(""),
+  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export const users = sqliteTable(
   "users",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     email: text("email").notNull().unique(),
     passwordHash: text("password_hash").notNull(),
+    googleSub: text("google_sub"),
     role: text("role", { enum: ["admin", "client"] }).notNull(),
     fullName: text("full_name").notNull(),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
-  (table) => [index("idx_users_role").on(table.role)]
+  (table) => [
+    index("idx_users_role").on(table.role),
+    index("idx_users_org").on(table.organizationId),
+  ]
 );
 
 export const clients = sqliteTable(
   "clients",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     userId: integer("user_id")
       .notNull()
       .unique()
@@ -40,12 +68,14 @@ export const clients = sqliteTable(
       .default("active"),
     previousDebtCop: integer("previous_debt_cop").notNull().default(0),
     debtNote: text("debt_note"),
+    archivedAt: integer("archived_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
   (table) => [
     index("idx_clients_full_name").on(table.fullName),
     index("idx_clients_status").on(table.status),
+    index("idx_clients_org_status").on(table.organizationId, table.status),
   ]
 );
 
@@ -53,6 +83,10 @@ export const memberships = sqliteTable(
   "memberships",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     clientId: integer("client_id")
       .notNull()
       .references(() => clients.id, { onDelete: "cascade" }),
@@ -64,13 +98,20 @@ export const memberships = sqliteTable(
     paymentId: integer("payment_id"),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [index("idx_memberships_client_expires").on(table.clientId, table.expiresAt)]
+  (table) => [
+    index("idx_memberships_client_expires").on(table.clientId, table.expiresAt),
+    index("idx_memberships_org").on(table.organizationId),
+  ]
 );
 
 export const payments = sqliteTable(
   "payments",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     clientId: integer("client_id")
       .notNull()
       .references(() => clients.id, { onDelete: "restrict" }),
@@ -91,30 +132,43 @@ export const payments = sqliteTable(
   (table) => [
     index("idx_payments_client").on(table.clientId),
     index("idx_payments_paid_at").on(table.paidAt),
+    index("idx_payments_org_paid").on(table.organizationId, table.paidAt),
   ]
 );
 
-export const classSchedules = sqliteTable("class_schedules", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  name: text("name").notNull(),
-  daysOfWeek: text("days_of_week").notNull(), // JSON array e.g. [1,2,3,4,5]
-  startTime: text("start_time").notNull(), // HH:mm
-  endTime: text("end_time").notNull(), // HH:mm
-  maxCapacity: integer("max_capacity").notNull(),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: integer("created_at").notNull(),
-  updatedAt: integer("updated_at").notNull(),
-});
+export const classSchedules = sqliteTable(
+  "class_schedules",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    daysOfWeek: text("days_of_week").notNull(),
+    startTime: text("start_time").notNull(),
+    endTime: text("end_time").notNull(),
+    maxCapacity: integer("max_capacity").notNull(),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [index("idx_schedules_org").on(table.organizationId)]
+);
 
 export const classSessions = sqliteTable(
   "class_sessions",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     scheduleId: integer("schedule_id")
       .notNull()
       .references(() => classSchedules.id, { onDelete: "cascade" }),
     className: text("class_name").notNull(),
-    sessionDate: text("session_date").notNull(), // YYYY-MM-DD (America/Bogota)
+    sessionDate: text("session_date").notNull(),
     startTime: text("start_time").notNull(),
     endTime: text("end_time").notNull(),
     startsAt: integer("starts_at").notNull(),
@@ -127,8 +181,12 @@ export const classSessions = sqliteTable(
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
-    uniqueIndex("uq_session_schedule_date").on(table.scheduleId, table.sessionDate),
+    uniqueIndex("uq_session_schedule_date").on(
+      table.scheduleId,
+      table.sessionDate
+    ),
     index("idx_sessions_date_starts").on(table.sessionDate, table.startsAt),
+    index("idx_sessions_org_date").on(table.organizationId, table.sessionDate),
   ]
 );
 
@@ -136,6 +194,10 @@ export const reservations = sqliteTable(
   "reservations",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     sessionId: integer("session_id")
       .notNull()
       .references(() => classSessions.id, { onDelete: "cascade" }),
@@ -145,16 +207,19 @@ export const reservations = sqliteTable(
     status: text("status", { enum: ["confirmed", "cancelled"] })
       .notNull()
       .default("confirmed"),
+    attended: integer("attended", { mode: "boolean" }).notNull().default(false),
     reservedAt: integer("reserved_at").notNull(),
     cancelledAt: integer("cancelled_at"),
-    cancelledByUserId: integer("cancelled_by_user_id").references(() => users.id, {
-      onDelete: "set null",
-    }),
+    cancelledByUserId: integer("cancelled_by_user_id").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
     cancellationReason: text("cancellation_reason"),
   },
   (table) => [
     index("idx_reservations_session_status").on(table.sessionId, table.status),
     index("idx_reservations_client_status").on(table.clientId, table.status),
+    index("idx_reservations_org").on(table.organizationId),
   ]
 );
 
@@ -162,6 +227,10 @@ export const auditLogs = sqliteTable(
   "audit_logs",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
     actorUserId: integer("actor_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -171,7 +240,10 @@ export const auditLogs = sqliteTable(
     details: text("details"),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [index("idx_audit_logs_created").on(table.createdAt)]
+  (table) => [
+    index("idx_audit_logs_created").on(table.createdAt),
+    index("idx_audit_logs_org").on(table.organizationId),
+  ]
 );
 
 export const appSettings = sqliteTable("app_settings", {
@@ -179,3 +251,40 @@ export const appSettings = sqliteTable("app_settings", {
   value: text("value").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+export const organizationSettings = sqliteTable(
+  "organization_settings",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    value: text("value").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_org_settings_key").on(table.organizationId, table.key),
+  ]
+);
+
+export const rateLimits = sqliteTable("rate_limits", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  resetAt: integer("reset_at").notNull(),
+});
+
+export const passwordResetTokens = sqliteTable(
+  "password_reset_tokens",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    usedAt: integer("used_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [index("idx_reset_tokens_user").on(table.userId)]
+);

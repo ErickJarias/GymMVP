@@ -9,14 +9,21 @@ import {
   Menu,
   X,
   KeyRound,
+  Settings,
 } from "lucide-react";
-import type { AuthUser } from "../lib/api";
+import type { AuthUser, PublicOrgInfo } from "../lib/api";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 
-export type AdminTab = "dashboard" | "clients" | "payments" | "schedules";
+export type AdminTab =
+  | "dashboard"
+  | "clients"
+  | "payments"
+  | "schedules"
+  | "settings";
 
 interface AdminLayoutProps {
   user: AuthUser;
+  org: PublicOrgInfo;
   activeTab: AdminTab;
   onSelectTab: (tab: AdminTab) => void;
   onLogout: () => void;
@@ -29,10 +36,12 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[]
     { id: "clients", label: "Clientes", icon: Users },
     { id: "payments", label: "Pagos y Mensualidades", icon: CreditCard },
     { id: "schedules", label: "Horarios y Reservas", icon: CalendarDays },
+    { id: "settings", label: "Configuración", icon: Settings },
   ];
 
 export function AdminLayout({
   user,
+  org,
   activeTab,
   onSelectTab,
   onLogout,
@@ -45,16 +54,16 @@ export function AdminLayout({
     <div className="flex flex-col h-full">
       <div className="h-16 px-5 flex items-center gap-2.5 border-b border-zinc-800">
         <img
-          src="/logo-cafmp.jpg"
-          alt="CAFMP"
+          src={org.logoUrl}
+          alt={org.name}
           className="h-9 w-9 rounded-xl object-cover ring-1 ring-emerald-500/50 bg-black"
         />
-        <div>
-          <p className="font-extrabold text-white tracking-tight leading-none">
-            CAFMP
+        <div className="min-w-0">
+          <p className="font-extrabold text-white tracking-tight leading-none truncate">
+            {org.name}
           </p>
-          <p className="text-[11px] text-emerald-400 font-semibold mt-0.5">
-            Mulita Pérez · Admin
+          <p className="text-[11px] text-emerald-400 font-semibold mt-0.5 truncate">
+            Panel Admin
           </p>
         </div>
       </div>
@@ -112,7 +121,7 @@ export function AdminLayout({
   );
 
   return (
-    <div className="min-h-screen bg-slate-100 flex">
+    <div className="min-h-screen bg-slate-100 flex overflow-x-hidden">
       {/* Desktop sidebar */}
       <aside className="hidden lg:block w-64 bg-zinc-950 shrink-0">
         {navContent}
@@ -147,7 +156,7 @@ export function AdminLayout({
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="font-bold text-slate-900">MulitaGym Admin</span>
+          <span className="font-bold text-slate-900 truncate">{org.name} Admin</span>
           <div className="w-8" />
         </header>
 

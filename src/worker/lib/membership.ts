@@ -2,7 +2,11 @@ import { desc, eq } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 
-export type LogicalMembershipState = "ACTIVA" | "VENCIDA" | "INACTIVA";
+export type LogicalMembershipState =
+  | "ACTIVA"
+  | "VENCIDA"
+  | "PENDIENTE"
+  | "INACTIVA";
 
 export interface MembershipSummary {
   logicalState: LogicalMembershipState;
@@ -14,7 +18,8 @@ export interface MembershipSummary {
  * Computes logical membership status dynamically without relying on a daily cron:
  * - INACTIVA: client account was deactivated by admin
  * - ACTIVA: client is active and latest membership expiresAt >= now
- * - VENCIDA: client is active but has no membership or latest membership expired
+ * - PENDIENTE: client is active but has never had a membership yet
+ * - VENCIDA: client is active and latest membership expired
  */
 export function computeLogicalMembership(
   clientStatus: "active" | "inactive",
@@ -29,7 +34,15 @@ export function computeLogicalMembership(
     };
   }
 
-  if (latestMembership && latestMembership.expiresAt >= nowMs) {
+  if (!latestMembership) {
+    return {
+      logicalState: "PENDIENTE",
+      startsAt: null,
+      expiresAt: null,
+    };
+  }
+
+  if (latestMembership.expiresAt >= nowMs) {
     return {
       logicalState: "ACTIVA",
       startsAt: latestMembership.startsAt,
@@ -39,8 +52,8 @@ export function computeLogicalMembership(
 
   return {
     logicalState: "VENCIDA",
-    startsAt: latestMembership?.startsAt ?? null,
-    expiresAt: latestMembership?.expiresAt ?? null,
+    startsAt: latestMembership.startsAt,
+    expiresAt: latestMembership.expiresAt,
   };
 }
 

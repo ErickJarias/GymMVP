@@ -1,0 +1,1 @@
+ALTER TABLE `reservations` ADD `attended` integer DEFAULT false NOT NULL;

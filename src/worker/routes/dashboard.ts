@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
@@ -20,6 +20,8 @@ export const adminDashboardRoutes = new Hono<{
 adminDashboardRoutes.use("*", requireAuth, requireRole("admin"));
 
 adminDashboardRoutes.get("/", async (c) => {
+  const adminUser = c.get("user");
+  const orgId = adminUser.organizationId;
   const db = drizzle(c.env.DB, { schema });
   const now = Date.now();
   const todayStr = formatBogotaDate(now);
@@ -37,6 +39,12 @@ adminDashboardRoutes.get("/", async (c) => {
       status: schema.clients.status,
     })
     .from(schema.clients)
+    .where(
+      and(
+        eq(schema.clients.organizationId, orgId),
+        isNull(schema.clients.archivedAt)
+      )
+    )
     .all();
 
   const allMemberships = await db
@@ -46,6 +54,7 @@ adminDashboardRoutes.get("/", async (c) => {
       expiresAt: schema.memberships.expiresAt,
     })
     .from(schema.memberships)
+    .where(eq(schema.memberships.organizationId, orgId))
     .orderBy(desc(schema.memberships.expiresAt))
     .all();
 
@@ -64,6 +73,7 @@ adminDashboardRoutes.get("/", async (c) => {
 
   let activeMemberships = 0;
   let expiredMemberships = 0;
+  let pendingClients = 0;
   let inactiveClients = 0;
   const fiveDaysMs = 5 * DAY_MS;
   const expiringSoon: {
@@ -95,6 +105,8 @@ adminDashboardRoutes.get("/", async (c) => {
       }
     } else if (summary.logicalState === "VENCIDA") {
       expiredMemberships++;
+    } else if (summary.logicalState === "PENDIENTE") {
+      pendingClients++;
     } else {
       inactiveClients++;
     }
@@ -110,6 +122,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.payments)
     .where(
       and(
+        eq(schema.payments.organizationId, orgId),
         gte(schema.payments.paidAt, startMs),
         lte(schema.payments.paidAt, endMs)
       )
@@ -124,6 +137,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.payments)
     .where(
       and(
+        eq(schema.payments.organizationId, orgId),
         gte(schema.payments.paidAt, todayStartMs),
         lte(schema.payments.paidAt, todayEndMs)
       )
@@ -138,6 +152,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.payments)
     .where(
       and(
+        eq(schema.payments.organizationId, orgId),
         gte(schema.payments.paidAt, prevMonthRange.startMs),
         lte(schema.payments.paidAt, prevMonthRange.endMs)
       )
@@ -153,6 +168,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.payments)
     .where(
       and(
+        eq(schema.payments.organizationId, orgId),
         gte(schema.payments.paidAt, startMs),
         lte(schema.payments.paidAt, endMs)
       )
@@ -168,6 +184,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.classSessions)
     .where(
       and(
+        eq(schema.classSessions.organizationId, orgId),
         eq(schema.classSessions.sessionDate, todayStr),
         eq(schema.classSessions.status, "scheduled")
       )
@@ -204,6 +221,7 @@ adminDashboardRoutes.get("/", async (c) => {
     .from(schema.classSessions)
     .where(
       and(
+        eq(schema.classSessions.organizationId, orgId),
         eq(schema.classSessions.status, "scheduled"),
         gte(schema.classSessions.startsAt, now)
       )
@@ -217,6 +235,7 @@ adminDashboardRoutes.get("/", async (c) => {
       totalClients: allClients.length,
       activeMemberships,
       expiredMemberships,
+      pendingClients,
       inactiveClients,
       monthlyPaymentsCount: Number(monthPayments?.count ?? 0),
       monthlyRevenueCop: Number(monthPayments?.totalCop ?? 0),

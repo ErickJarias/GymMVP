@@ -4,10 +4,15 @@ export interface Env {
   JWT_SECRET: string;
   ADMIN_SEED_EMAIL?: string;
   ADMIN_SEED_PASSWORD?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM_EMAIL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
 }
 
 export interface AuthUser {
   id: number;
+  organizationId: number;
   email: string;
   role: "admin" | "client";
   fullName: string;

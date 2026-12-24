@@ -20,6 +20,7 @@ export async function signSessionToken(
 ): Promise<string> {
   return new SignJWT({
     sub: String(user.id),
+    organizationId: user.organizationId,
     email: user.email,
     role: user.role,
     fullName: user.fullName,
@@ -43,6 +44,10 @@ export async function verifySessionToken(
     if (role !== "admin" && role !== "client") return null;
     return {
       id,
+      organizationId:
+        typeof payload.organizationId === "number"
+          ? payload.organizationId
+          : 1,
       email: String(payload.email ?? ""),
       role,
       fullName: String(payload.fullName ?? ""),
@@ -87,11 +92,11 @@ export async function requireAuth(
     return c.json({ error: "Sesión inválida o expirada" }, 401);
   }
 
-  // Verify user still exists and is active in DB
   const db = drizzle(c.env.DB, { schema });
   const dbUser = await db
     .select({
       id: schema.users.id,
+      organizationId: schema.users.organizationId,
       email: schema.users.email,
       role: schema.users.role,
       fullName: schema.users.fullName,
@@ -118,6 +123,7 @@ export async function requireAuth(
 
   c.set("user", {
     id: dbUser.id,
+    organizationId: dbUser.organizationId,
     email: dbUser.email,
     role: dbUser.role,
     fullName: dbUser.fullName,
@@ -141,28 +147,46 @@ export function requireRole(role: "admin" | "client") {
 }
 
 /**
- * Ensures there is at least one admin user and default app_settings on first boot.
+ * Ensures organization #1 (CAFMP) and default settings exist, and seeds initial admin
+ * only when ADMIN_SEED_EMAIL & ADMIN_SEED_PASSWORD are explicitly configured in env.
  */
 export async function ensureBootstrapData(env: Env): Promise<void> {
   const db = drizzle(env.DB, { schema });
+  const now = Date.now();
+
+  await db
+    .insert(schema.organizations)
+    .values({
+      id: 1,
+      slug: "cafmp",
+      name: "CAFMP",
+      subtitle: "Centro de Acondicionamiento Físico Mulita Pérez",
+      logoUrl: "/logo-cafmp.jpg",
+      bannerUrl: "/banner-cafmp.jpg",
+      facebookUrl: "https://www.facebook.com/search/top?q=COACH%20MULITA",
+      facebookLabel: "COACH MULITA",
+      instagramUrl: "https://www.instagram.com/coach.mulitaperez/",
+      instagramLabel: "@coach.mulitaperez",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoNothing();
+
   const existingAdmin = await db
     .select({ id: schema.users.id })
     .from(schema.users)
     .where(eq(schema.users.role, "admin"))
     .get();
 
-  const now = Date.now();
-
-  if (!existingAdmin) {
-    const email = (env.ADMIN_SEED_EMAIL || "admin@mulitagym.com")
-      .trim()
-      .toLowerCase();
-    const password = env.ADMIN_SEED_PASSWORD || "Admin1234!";
-    const passwordHash = await hashPassword(password);
+  if (!existingAdmin && env.ADMIN_SEED_EMAIL && env.ADMIN_SEED_PASSWORD) {
+    const email = env.ADMIN_SEED_EMAIL.trim().toLowerCase();
+    const passwordHash = await hashPassword(env.ADMIN_SEED_PASSWORD);
 
     await db
       .insert(schema.users)
       .values({
+        organizationId: 1,
         email,
         passwordHash,
         role: "admin",
@@ -175,16 +199,24 @@ export async function ensureBootstrapData(env: Env): Promise<void> {
   }
 
   await db
-    .insert(schema.appSettings)
+    .insert(schema.organizationSettings)
     .values([
       {
+        organizationId: 1,
         key: "cancellation_hours_before",
         value: "2",
         updatedAt: now,
       },
       {
+        organizationId: 1,
         key: "gym_whatsapp",
         value: "3115412303",
+        updatedAt: now,
+      },
+      {
+        organizationId: 1,
+        key: "default_monthly_price_cop",
+        value: "80000",
         updatedAt: now,
       },
     ])

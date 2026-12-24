@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Settings,
   CheckCircle2,
+  Trash2,
 } from "lucide-react";
 import { apiFetch, ApiError } from "../../lib/api";
 import { formatDateTimeBogota } from "../../lib/format";
@@ -41,6 +42,7 @@ interface SessionItem {
 interface SessionReservationItem {
   id: number;
   status: "confirmed" | "cancelled";
+  attended: boolean;
   reservedAt: number;
   cancelledAt: number | null;
   cancellationReason: string | null;
@@ -85,6 +87,7 @@ export function AdminSchedulesPage({
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [cancellationHours, setCancellationHours] = useState("2");
   const [gymWhatsapp, setGymWhatsapp] = useState("");
+  const [defaultMonthlyPriceCop, setDefaultMonthlyPriceCop] = useState("80000");
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [policySaved, setPolicySaved] = useState(false);
 
@@ -128,14 +131,19 @@ export function AdminSchedulesPage({
       const [schedRes, sessRes, settingsRes] = await Promise.all([
         apiFetch<{ schedules: ScheduleItem[] }>("/api/admin/schedules"),
         apiFetch<{ sessions: SessionItem[] }>("/api/admin/schedules/sessions"),
-        apiFetch<{ cancellationHoursBefore: number; gymWhatsapp: string }>(
-          "/api/admin/schedules/settings"
-        ),
+        apiFetch<{
+          cancellationHoursBefore: number;
+          gymWhatsapp: string;
+          defaultMonthlyPriceCop: number;
+        }>("/api/admin/schedules/settings"),
       ]);
       setSchedules(schedRes.schedules);
       setSessions(sessRes.sessions);
       setCancellationHours(String(settingsRes.cancellationHoursBefore));
       setGymWhatsapp(settingsRes.gymWhatsapp ?? "");
+      setDefaultMonthlyPriceCop(
+        String(settingsRes.defaultMonthlyPriceCop ?? 80000)
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Error cargando horarios"
@@ -231,6 +239,10 @@ export function AdminSchedulesPage({
         body: JSON.stringify({
           cancellationHoursBefore: Number(cancellationHours),
           gymWhatsapp: gymWhatsapp.trim(),
+          defaultMonthlyPriceCop: Math.max(
+            0,
+            parseInt(defaultMonthlyPriceCop || "0", 10) || 0
+          ),
         }),
       });
       setPolicySaved(true);
@@ -274,6 +286,38 @@ export function AdminSchedulesPage({
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : "Error cancelando reserva"
+      );
+    }
+  }
+
+  async function handleToggleAttendance(reservationId: number) {
+    try {
+      const res = await apiFetch<{ ok: boolean; attended: boolean }>(
+        `/api/admin/schedules/reservations/${reservationId}/attendance`,
+        { method: "POST" }
+      );
+      setSessionReservations((prev) =>
+        prev.map((r) =>
+          r.id === reservationId ? { ...r, attended: res.attended } : r
+        )
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Error marcando asistencia"
+      );
+    }
+  }
+
+  async function handleDeleteSchedule(scheduleId: number) {
+    try {
+      await apiFetch(`/api/admin/schedules/${scheduleId}`, {
+        method: "DELETE",
+      });
+      setModalOpen(false);
+      await loadAll();
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError ? err.message : "Error eliminando horario"
       );
     }
   }
@@ -338,64 +382,6 @@ export function AdminSchedulesPage({
         </div>
       ) : subTab === "schedules" ? (
         <div className="space-y-4">
-          {/* Cancellation policy & WhatsApp bar */}
-          <form
-            onSubmit={handleSavePolicy}
-            className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-lg bg-slate-100 text-slate-700">
-                <Settings className="h-4 w-4" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-slate-900">
-                  Configuración del gimnasio
-                </p>
-                <p className="text-xs text-slate-500">
-                  Plazo de cancelación y WhatsApp de contacto para renovaciones
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-600">Cancelar hasta:</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={48}
-                  value={cancellationHours}
-                  onChange={(e) => setCancellationHours(e.target.value)}
-                  className="w-16 px-2.5 py-1.5 rounded-xl border border-slate-300 text-sm text-center font-semibold"
-                />
-                <span className="text-xs text-slate-600">h antes</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-600">WhatsApp Gym:</span>
-                <input
-                  type="tel"
-                  value={gymWhatsapp}
-                  onChange={(e) => setGymWhatsapp(e.target.value)}
-                  placeholder="Ej. 3001234567"
-                  className="w-36 px-3 py-1.5 rounded-xl border border-slate-300 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={savingPolicy}
-                className="inline-flex items-center gap-1 rounded-xl bg-zinc-950 hover:bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer transition-colors"
-              >
-                {policySaved ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5 text-lime-400" />
-                    Guardado
-                  </>
-                ) : (
-                  "Guardar"
-                )}
-              </button>
-            </div>
-          </form>
-
           {/* Schedules list */}
           <div className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
             {schedules.length === 0 ? (
@@ -632,22 +618,36 @@ export function AdminSchedulesPage({
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
-                >
-                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Guardar horario
-                </button>
+              <div className="pt-2 flex items-center justify-between gap-2">
+                <div>
+                  {editingSchedule && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSchedule(editingSchedule.id)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 px-3 py-2 text-xs font-semibold text-red-700 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Eliminar
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-white cursor-pointer"
+                  >
+                    {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Guardar horario
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -721,12 +721,25 @@ export function AdminSchedulesPage({
                       </div>
 
                       {r.status === "confirmed" && (
-                        <button
-                          onClick={() => void handleAdminCancelReservation(r.id)}
-                          className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 text-xs font-semibold text-red-700 cursor-pointer shrink-0"
-                        >
-                          Cancelar
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => void handleToggleAttendance(r.id)}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                              r.attended
+                                ? "bg-emerald-600 text-white"
+                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {r.attended ? "Asistió" : "Asistencia"}
+                          </button>
+                          <button
+                            onClick={() => void handleAdminCancelReservation(r.id)}
+                            className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 px-2.5 py-1.5 text-xs font-semibold text-red-700 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
                       )}
                     </div>
                   ))}
