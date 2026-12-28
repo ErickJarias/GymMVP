@@ -191,6 +191,13 @@ adminEvaluationsRoutes.post("/client/:clientId", async (c) => {
   const now = Date.now();
   const evaluatedAt = data.evaluatedAt || formatBogotaDate(now);
 
+  if (evaluatedAt > formatBogotaDate(now)) {
+    return c.json(
+      { error: "La fecha de la evaluación no puede ser posterior a hoy" },
+      400
+    );
+  }
+
   const inserted = await db
     .insert(schema.physicalEvaluations)
     .values({

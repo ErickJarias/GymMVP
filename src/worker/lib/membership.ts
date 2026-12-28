@@ -1,6 +1,39 @@
 import { desc, eq } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
+import {
+  addDaysMs,
+  bogotaDateTimeToEpochMs,
+  formatBogotaDate,
+} from "@/shared/time";
+
+/**
+ * Calcula el periodo de vigencia al confirmar un pago:
+ * - Si se indica una fecha de inicio distinta a hoy (cliente que ya pagó antes),
+ *   el periodo arranca en esa fecha (hora Bogotá).
+ * - Si la membresía sigue vigente, el nuevo periodo se suma desde el vencimiento actual.
+ * - Si está vencida o nunca tuvo, arranca desde el momento de la confirmación.
+ */
+export function computeRenewalPeriod(params: {
+  latestExpiresAt: number | null;
+  nowMs: number;
+  startDate?: string | null;
+  durationDays: number;
+}): { periodStart: number; periodEnd: number } {
+  const { latestExpiresAt, nowMs, startDate, durationDays } = params;
+  const isCurrentlyValid = latestExpiresAt !== null && latestExpiresAt >= nowMs;
+
+  let periodStart: number;
+  if (startDate && startDate !== formatBogotaDate(nowMs)) {
+    periodStart = bogotaDateTimeToEpochMs(startDate, "23:59");
+  } else if (isCurrentlyValid) {
+    periodStart = latestExpiresAt;
+  } else {
+    periodStart = nowMs;
+  }
+
+  return { periodStart, periodEnd: addDaysMs(periodStart, durationDays) };
+}
 
 export type LogicalMembershipState =
   | "ACTIVA"

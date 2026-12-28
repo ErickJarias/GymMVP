@@ -194,7 +194,11 @@ export function AdminClientProgressModal({
     }
   }
 
-  async function handleDeleteEvaluation(evalId: number) {
+  async function handleDeleteEvaluation(evalId: number, evalDate: string) {
+    const confirmed = window.confirm(
+      `¿Eliminar la evaluación del ${evalDate}? Esta acción no se puede deshacer.`
+    );
+    if (!confirmed) return;
     setDeletingId(evalId);
     setError(null);
     try {
@@ -464,6 +468,7 @@ export function AdminClientProgressModal({
                       <input
                         type="date"
                         required
+                        max={formatBogotaDate(Date.now())}
                         value={evaluatedAt}
                         onChange={(e) => setEvaluatedAt(e.target.value)}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
@@ -651,7 +656,7 @@ export function AdminClientProgressModal({
                         <button
                           type="button"
                           disabled={deletingId === ev.id}
-                          onClick={() => void handleDeleteEvaluation(ev.id)}
+                          onClick={() => void handleDeleteEvaluation(ev.id, ev.evaluatedAt)}
                           title="Eliminar evaluación"
                           className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                         >

@@ -383,16 +383,25 @@ adminSchedulesRoutes.post("/reservations/:reservationId/cancel", async (c) => {
   const now = Date.now();
   const adminUser = c.get("user");
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE reservations SET status = 'cancelled', cancelled_at = ?, cancelled_by_user_id = ?, cancellation_reason = 'Cancelada por administrador' WHERE id = ? AND status = 'confirmed'`
-    ).bind(now, adminUser.id, reservationId),
-    c.env.DB.prepare(
-      `UPDATE class_sessions SET booked_count = max(0, booked_count - 1) WHERE id = ?`
-    ).bind(reservation.sessionId),
-  ]);
+  const cancelResult = await c.env.DB.prepare(
+    `UPDATE reservations SET status = 'cancelled', cancelled_at = ?, cancelled_by_user_id = ?, cancellation_reason = 'Cancelada por administrador' WHERE id = ? AND status = 'confirmed'`
+  )
+    .bind(now, adminUser.id, reservationId)
+    .run();
+
+  // Solo liberar el cupo si ESTA petición hizo la cancelación (evita doble liberación)
+  if ((cancelResult.meta?.changes ?? 0) === 0) {
+    return c.json({ error: "La reserva ya estaba cancelada" }, 409);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE class_sessions SET booked_count = max(0, booked_count - 1) WHERE id = ?`
+  )
+    .bind(reservation.sessionId)
+    .run();
 
   await logAudit(db, {
+    organizationId: adminUser.organizationId,
     actorUserId: adminUser.id,
     action: "RESERVATION_CANCELLED_BY_ADMIN",
     entityType: "reservation",
@@ -433,6 +442,7 @@ adminSchedulesRoutes.post(
 
     const adminUser = c.get("user");
     await logAudit(db, {
+      organizationId: adminUser.organizationId,
       actorUserId: adminUser.id,
       action: "RESERVATION_ATTENDANCE_UPDATED",
       entityType: "reservation",

@@ -6,7 +6,7 @@ import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
 import { requireAuth, requireRole } from "../lib/auth";
 import { logAudit } from "../lib/audit";
-import { computeLogicalMembership } from "../lib/membership";
+import { computeLogicalMembership, computeRenewalPeriod } from "../lib/membership";
 import {
   addDaysMs,
   bogotaDateTimeToEpochMs,
@@ -339,6 +339,7 @@ adminPaymentsRoutes.post("/reminders/:clientId/mark-sent", async (c) => {
   const db = drizzle(c.env.DB, { schema });
   const adminUser = c.get("user");
   await logAudit(db, {
+    organizationId: adminUser.organizationId,
     actorUserId: adminUser.id,
     action: "WHATSAPP_REMINDER_SENT",
     entityType: "client",
@@ -409,18 +410,12 @@ adminPaymentsRoutes.post("/", async (c) => {
     latestMembership && latestMembership.expiresAt >= now
   );
 
-  let periodStart: number;
-  if (isCurrentlyValid && !data.startDate) {
-    periodStart = latestMembership!.expiresAt;
-  } else if (data.startDate && data.startDate !== formatBogotaDate(now)) {
-    periodStart = bogotaDateTimeToEpochMs(data.startDate, "23:59");
-  } else if (isCurrentlyValid) {
-    periodStart = latestMembership!.expiresAt;
-  } else {
-    periodStart = now;
-  }
-
-  const periodEnd = addDaysMs(periodStart, data.durationDays);
+  const { periodStart, periodEnd } = computeRenewalPeriod({
+    latestExpiresAt: latestMembership?.expiresAt ?? null,
+    nowMs: now,
+    startDate: data.startDate,
+    durationDays: data.durationDays,
+  });
 
   // 4. Insert payment (unique idempotency_key enforces atomicity at DB level too)
   let insertedPayment;
@@ -478,6 +473,7 @@ adminPaymentsRoutes.post("/", async (c) => {
   }
 
   await logAudit(db, {
+    organizationId: adminUser.organizationId,
     actorUserId: adminUser.id,
     action: "PAYMENT_CONFIRMED",
     entityType: "payment",
@@ -577,6 +573,7 @@ adminPaymentsRoutes.post("/settle-debt", async (c) => {
     .where(eq(schema.clients.id, client.id));
 
   await logAudit(db, {
+    organizationId: adminUser.organizationId,
     actorUserId: adminUser.id,
     action: "DEBT_SETTLED",
     entityType: "client",
