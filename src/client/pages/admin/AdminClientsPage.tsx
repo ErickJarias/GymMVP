@@ -11,6 +11,7 @@ import {
   Copy,
   Check,
   Trash2,
+  Activity,
 } from "lucide-react";
 import QRCode from "qrcode";
 import { apiFetch, ApiError } from "../../lib/api";
@@ -19,6 +20,7 @@ import {
   MembershipBadge,
   type LogicalMembershipState,
 } from "../../components/StatusBadge";
+import { AdminClientProgressModal } from "../../components/AdminClientProgressModal";
 import { formatBogotaDate } from "@/shared/time";
 
 export interface ClientItem {
@@ -62,6 +64,7 @@ export function AdminClientsPage({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientItem | null>(null);
+  const [progressClient, setProgressClient] = useState<ClientItem | null>(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [copiedLink, setCopiedLink] = useState(false);
@@ -418,13 +421,22 @@ export function AdminClientsPage({
                         {formatDateBogota(c.membership.expiresAt)}
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => openEditModal(c)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Editar
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => setProgressClient(c)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                          >
+                            <Activity className="h-3.5 w-3.5" />
+                            Progreso
+                          </button>
+                          <button
+                            onClick={() => openEditModal(c)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Editar
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -460,7 +472,14 @@ export function AdminClientsPage({
                       </p>
                     )}
                   </div>
-                  <div className="pt-1">
+                  <div className="pt-1 flex items-center gap-2">
+                    <button
+                      onClick={() => setProgressClient(c)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      Progreso
+                    </button>
                     <button
                       onClick={() => openEditModal(c)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
@@ -834,6 +853,15 @@ export function AdminClientsPage({
             </div>
           </div>
         </div>
+      )}
+
+      {progressClient && (
+        <AdminClientProgressModal
+          clientId={progressClient.id}
+          clientName={progressClient.fullName}
+          clientCode={progressClient.clientCode}
+          onClose={() => setProgressClient(null)}
+        />
       )}
     </div>
   );

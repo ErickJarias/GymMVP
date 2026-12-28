@@ -26,6 +26,15 @@ const createClientSchema = z.object({
   status: z.enum(["active", "inactive"]).default("active"),
   previousDebtCop: z.number().int().min(0).default(0),
   debtNote: z.string().trim().max(300).optional(),
+  birthDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de nacimiento inválida (YYYY-MM-DD)")
+    .optional()
+    .nullable()
+    .or(z.literal("")),
+  gender: z.enum(["M", "F", "other"]).optional().nullable().or(z.literal("")),
+  fitnessGoal: z.string().trim().max(120).optional().nullable(),
+  emergencyContact: z.string().trim().max(120).optional().nullable(),
 });
 
 const updateClientSchema = z.object({
@@ -44,6 +53,15 @@ const updateClientSchema = z.object({
   status: z.enum(["active", "inactive"]),
   previousDebtCop: z.number().int().min(0).default(0),
   debtNote: z.string().trim().max(300).optional().nullable(),
+  birthDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de nacimiento inválida (YYYY-MM-DD)")
+    .optional()
+    .nullable()
+    .or(z.literal("")),
+  gender: z.enum(["M", "F", "other"]).optional().nullable().or(z.literal("")),
+  fitnessGoal: z.string().trim().max(120).optional().nullable(),
+  emergencyContact: z.string().trim().max(120).optional().nullable(),
 });
 
 export const adminClientsRoutes = new Hono<{
@@ -225,6 +243,10 @@ adminClientsRoutes.post("/", async (c) => {
       status: data.status,
       previousDebtCop: data.previousDebtCop,
       debtNote: data.debtNote || null,
+      birthDate: data.birthDate || null,
+      gender: data.gender || null,
+      fitnessGoal: data.fitnessGoal || null,
+      emergencyContact: data.emergencyContact || null,
       createdAt: now,
       updatedAt: now,
     })
@@ -350,6 +372,10 @@ adminClientsRoutes.put("/:id", async (c) => {
       status: data.status,
       previousDebtCop: data.previousDebtCop,
       debtNote: data.debtNote || null,
+      birthDate: data.birthDate || null,
+      gender: data.gender || null,
+      fitnessGoal: data.fitnessGoal || null,
+      emergencyContact: data.emergencyContact || null,
       updatedAt: now,
     })
     .where(eq(schema.clients.id, clientId))

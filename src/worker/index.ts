@@ -9,6 +9,7 @@ import { adminDashboardRoutes } from "./routes/dashboard";
 import { adminPaymentsRoutes } from "./routes/payments";
 import { adminSchedulesRoutes } from "./routes/schedules";
 import { adminSettingsRoutes } from "./routes/settings";
+import { adminEvaluationsRoutes } from "./routes/evaluations";
 import { portalRoutes } from "./routes/portal";
 import { ensureBootstrapData } from "./lib/auth";
 import { formatBogotaDateTime } from "@/shared/time";
@@ -71,6 +72,7 @@ app.route("/api/admin/dashboard", adminDashboardRoutes);
 app.route("/api/admin/payments", adminPaymentsRoutes);
 app.route("/api/admin/schedules", adminSchedulesRoutes);
 app.route("/api/admin/settings", adminSettingsRoutes);
+app.route("/api/admin/evaluations", adminEvaluationsRoutes);
 app.route("/api/portal", portalRoutes);
 
 // Fallback to static SPA assets when running in Workers with [assets]

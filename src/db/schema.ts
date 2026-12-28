@@ -1,6 +1,7 @@
 import {
   sqliteTable,
   integer,
+  real,
   text,
   index,
   uniqueIndex,
@@ -68,6 +69,10 @@ export const clients = sqliteTable(
       .default("active"),
     previousDebtCop: integer("previous_debt_cop").notNull().default(0),
     debtNote: text("debt_note"),
+    birthDate: text("birth_date"),
+    gender: text("gender", { enum: ["M", "F", "other"] }),
+    fitnessGoal: text("fitness_goal"),
+    emergencyContact: text("emergency_contact"),
     archivedAt: integer("archived_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
@@ -287,4 +292,36 @@ export const passwordResetTokens = sqliteTable(
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("idx_reset_tokens_user").on(table.userId)]
+);
+
+export const physicalEvaluations = sqliteTable(
+  "physical_evaluations",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    organizationId: integer("organization_id")
+      .notNull()
+      .default(1)
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id, { onDelete: "cascade" }),
+    evaluatorUserId: integer("evaluator_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    evaluatedAt: text("evaluated_at").notNull(), // YYYY-MM-DD (America/Bogota)
+    weightKg: real("weight_kg"),
+    heightCm: real("height_cm"),
+    chestCm: real("chest_cm"),
+    waistCm: real("waist_cm"),
+    hipCm: real("hip_cm"),
+    armCm: real("arm_cm"),
+    thighCm: real("thigh_cm"),
+    bodyFatPct: real("body_fat_pct"),
+    notes: text("notes"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_evaluations_client_date").on(table.clientId, table.evaluatedAt),
+    index("idx_evaluations_org").on(table.organizationId),
+  ]
 );

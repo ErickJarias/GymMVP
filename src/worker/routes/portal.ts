@@ -13,9 +13,22 @@ import {
 import { generateUpcomingSessions } from "../lib/sessions";
 import { getOrgSettings } from "../lib/orgSettings";
 import { addDaysMs, formatBogotaDate } from "@/shared/time";
+import { computeBmi } from "./evaluations";
 
 const createReservationSchema = z.object({
   sessionId: z.number().int().positive("Sesión inválida"),
+});
+
+const updateProfileSchema = z.object({
+  birthDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de nacimiento inválida (YYYY-MM-DD)")
+    .optional()
+    .nullable()
+    .or(z.literal("")),
+  gender: z.enum(["M", "F", "other"]).optional().nullable().or(z.literal("")),
+  fitnessGoal: z.string().trim().max(120).optional().nullable(),
+  emergencyContact: z.string().trim().max(120).optional().nullable(),
 });
 
 export const portalRoutes = new Hono<{
@@ -395,4 +408,136 @@ portalRoutes.post("/reservations/:id/cancel", async (c) => {
   });
 
   return c.json({ ok: true });
+});
+
+portalRoutes.get("/progress", async (c) => {
+  const user = c.get("user");
+  if (!user.clientId) {
+    return c.json({ error: "Perfil de cliente no encontrado" }, 404);
+  }
+
+  const db = drizzle(c.env.DB, { schema });
+  const client = await db
+    .select({
+      id: schema.clients.id,
+      clientCode: schema.clients.clientCode,
+      fullName: schema.clients.fullName,
+      birthDate: schema.clients.birthDate,
+      gender: schema.clients.gender,
+      fitnessGoal: schema.clients.fitnessGoal,
+      emergencyContact: schema.clients.emergencyContact,
+    })
+    .from(schema.clients)
+    .where(
+      and(
+        eq(schema.clients.id, user.clientId),
+        eq(schema.clients.organizationId, user.organizationId)
+      )
+    )
+    .get();
+
+  if (!client) {
+    return c.json({ error: "Cliente no encontrado" }, 404);
+  }
+
+  const rows = await db
+    .select({
+      id: schema.physicalEvaluations.id,
+      evaluatedAt: schema.physicalEvaluations.evaluatedAt,
+      weightKg: schema.physicalEvaluations.weightKg,
+      heightCm: schema.physicalEvaluations.heightCm,
+      chestCm: schema.physicalEvaluations.chestCm,
+      waistCm: schema.physicalEvaluations.waistCm,
+      hipCm: schema.physicalEvaluations.hipCm,
+      armCm: schema.physicalEvaluations.armCm,
+      thighCm: schema.physicalEvaluations.thighCm,
+      bodyFatPct: schema.physicalEvaluations.bodyFatPct,
+      notes: schema.physicalEvaluations.notes,
+      createdAt: schema.physicalEvaluations.createdAt,
+      evaluatorName: schema.users.fullName,
+    })
+    .from(schema.physicalEvaluations)
+    .leftJoin(
+      schema.users,
+      eq(schema.physicalEvaluations.evaluatorUserId, schema.users.id)
+    )
+    .where(
+      and(
+        eq(schema.physicalEvaluations.clientId, client.id),
+        eq(schema.physicalEvaluations.organizationId, user.organizationId)
+      )
+    )
+    .orderBy(
+      desc(schema.physicalEvaluations.evaluatedAt),
+      desc(schema.physicalEvaluations.id)
+    )
+    .all();
+
+  const evaluations = rows.map((row) => ({
+    ...row,
+    bmi: computeBmi(row.weightKg, row.heightCm),
+  }));
+
+  return c.json({ profile: client, evaluations });
+});
+
+portalRoutes.put("/profile", async (c) => {
+  const user = c.get("user");
+  if (!user.clientId) {
+    return c.json({ error: "Perfil de cliente no encontrado" }, 404);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = updateProfileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? "Datos inválidos" },
+      400
+    );
+  }
+
+  const data = parsed.data;
+  const db = drizzle(c.env.DB, { schema });
+  const now = Date.now();
+
+  const updated = await db
+    .update(schema.clients)
+    .set({
+      birthDate: data.birthDate || null,
+      gender: data.gender || null,
+      fitnessGoal: data.fitnessGoal || null,
+      emergencyContact: data.emergencyContact || null,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(schema.clients.id, user.clientId),
+        eq(schema.clients.organizationId, user.organizationId)
+      )
+    )
+    .returning({
+      id: schema.clients.id,
+      clientCode: schema.clients.clientCode,
+      fullName: schema.clients.fullName,
+      birthDate: schema.clients.birthDate,
+      gender: schema.clients.gender,
+      fitnessGoal: schema.clients.fitnessGoal,
+      emergencyContact: schema.clients.emergencyContact,
+    })
+    .get();
+
+  if (!updated) {
+    return c.json({ error: "Cliente no encontrado" }, 404);
+  }
+
+  await logAudit(db, {
+    organizationId: user.organizationId,
+    actorUserId: user.id,
+    action: "CLIENT_PROFILE_UPDATED_BY_CLIENT",
+    entityType: "client",
+    entityId: user.clientId,
+    details: { fitnessGoal: updated.fitnessGoal },
+  });
+
+  return c.json({ profile: updated });
 });

@@ -16,6 +16,7 @@ import {
   Sparkles,
   Smartphone,
   X,
+  Activity,
 } from "lucide-react";
 import {
   apiFetch,
@@ -27,6 +28,7 @@ import { formatCop, formatDateBogota } from "../../lib/format";
 import { buildWhatsAppUrl } from "../../lib/whatsapp";
 import { getTodayTip } from "../../lib/tips";
 import { ChangePasswordModal } from "../../components/ChangePasswordModal";
+import { ClientProgressTab } from "../../components/ClientProgressTab";
 import { PoweredByFutea } from "../../components/PoweredByFutea";
 import {
   MembershipBadge,
@@ -119,7 +121,7 @@ export function ClientPortalPage({
   org,
   onLogout,
 }: ClientPortalPageProps) {
-  const [tab, setTab] = useState<"home" | "classes">("home");
+  const [tab, setTab] = useState<"home" | "classes" | "progress">("home");
   const [summary, setSummary] = useState<PortalSummary | null>(null);
   const [sessions, setSessions] = useState<PortalSession[]>([]);
   const [selectedDate, setSelectedDate] = useState(() =>
@@ -298,6 +300,16 @@ export function ClientPortalPage({
               }`}
             >
               Clases
+            </button>
+            <button
+              onClick={() => setTab("progress")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                tab === "progress"
+                  ? "bg-emerald-600 text-white"
+                  : "text-zinc-300 hover:bg-zinc-800"
+              }`}
+            >
+              Mi Progreso
             </button>
           </div>
 
@@ -687,6 +699,8 @@ export function ClientPortalPage({
           </div>
         )}
 
+        {tab === "progress" && <ClientProgressTab />}
+
         <footer className="pt-2 pb-4 text-center text-[11px] text-slate-500 space-y-2">
           <p className="font-semibold text-slate-600">
             {org.subtitle || org.name}
@@ -746,6 +760,15 @@ export function ClientPortalPage({
         >
           <CalendarDays className="h-5 w-5" />
           Clases
+        </button>
+        <button
+          onClick={() => setTab("progress")}
+          className={`flex flex-col items-center gap-0.5 text-xs font-bold ${
+            tab === "progress" ? "text-lime-400" : "text-zinc-400"
+          }`}
+        >
+          <Activity className="h-5 w-5" />
+          Progreso
         </button>
       </nav>
       <ChangePasswordModal
