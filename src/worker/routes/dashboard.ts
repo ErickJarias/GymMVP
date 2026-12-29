@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
@@ -37,6 +37,7 @@ adminDashboardRoutes.get("/", async (c) => {
       fullName: schema.clients.fullName,
       phone: schema.clients.phone,
       status: schema.clients.status,
+      previousDebtCop: schema.clients.previousDebtCop,
     })
     .from(schema.clients)
     .where(
@@ -75,6 +76,8 @@ adminDashboardRoutes.get("/", async (c) => {
   let expiredMemberships = 0;
   let pendingClients = 0;
   let inactiveClients = 0;
+  let debtorsCount = 0;
+  let totalDebtCop = 0;
   const fiveDaysMs = 5 * DAY_MS;
   const expiringSoon: {
     id: number;
@@ -86,6 +89,10 @@ adminDashboardRoutes.get("/", async (c) => {
   }[] = [];
 
   for (const client of allClients) {
+    if (client.previousDebtCop > 0) {
+      debtorsCount++;
+      totalDebtCop += client.previousDebtCop;
+    }
     const summary = computeLogicalMembership(
       client.status,
       latestByClient.get(client.id),
@@ -208,6 +215,81 @@ adminDashboardRoutes.get("/", async (c) => {
     )
     .get();
 
+  const todaySessionRows = await db
+    .select({
+      id: schema.classSessions.id,
+      className: schema.classSessions.className,
+      sessionDate: schema.classSessions.sessionDate,
+      startTime: schema.classSessions.startTime,
+      endTime: schema.classSessions.endTime,
+      maxCapacity: schema.classSessions.maxCapacity,
+      bookedCount: schema.classSessions.bookedCount,
+    })
+    .from(schema.classSessions)
+    .where(
+      and(
+        eq(schema.classSessions.organizationId, orgId),
+        eq(schema.classSessions.sessionDate, todayStr),
+        eq(schema.classSessions.status, "scheduled")
+      )
+    )
+    .orderBy(asc(schema.classSessions.startTime))
+    .all();
+
+  const todaySessionIds = todaySessionRows.map((s) => s.id);
+  const todayReservationRows =
+    todaySessionIds.length > 0
+      ? await db
+          .select({
+            id: schema.reservations.id,
+            sessionId: schema.reservations.sessionId,
+            clientId: schema.reservations.clientId,
+            attended: schema.reservations.attended,
+            clientCode: schema.clients.clientCode,
+            clientName: schema.clients.fullName,
+          })
+          .from(schema.reservations)
+          .innerJoin(
+            schema.clients,
+            eq(schema.reservations.clientId, schema.clients.id)
+          )
+          .where(
+            and(
+              inArray(schema.reservations.sessionId, todaySessionIds),
+              eq(schema.reservations.status, "confirmed")
+            )
+          )
+          .orderBy(asc(schema.clients.fullName))
+          .all()
+      : [];
+
+  const reservationsBySession = new Map<
+    number,
+    {
+      id: number;
+      clientId: number;
+      clientCode: string;
+      clientName: string;
+      attended: boolean;
+    }[]
+  >();
+  for (const r of todayReservationRows) {
+    const list = reservationsBySession.get(r.sessionId) ?? [];
+    list.push({
+      id: r.id,
+      clientId: r.clientId,
+      clientCode: r.clientCode,
+      clientName: r.clientName,
+      attended: Boolean(r.attended),
+    });
+    reservationsBySession.set(r.sessionId, list);
+  }
+
+  const todaySessions = todaySessionRows.map((s) => ({
+    ...s,
+    reservations: reservationsBySession.get(s.id) ?? [],
+  }));
+
   const upcomingSessions = await db
     .select({
       id: schema.classSessions.id,
@@ -246,12 +328,15 @@ adminDashboardRoutes.get("/", async (c) => {
       todayReservationsCount: Number(todayReservations?.count ?? 0),
       todayTotalCapacity: Number(todayOccupancy?.totalCapacity ?? 0),
       todayTotalBooked: Number(todayOccupancy?.totalBooked ?? 0),
+      debtorsCount,
+      totalDebtCop,
     },
     revenueByMethod: revenueByMethod.map((r) => ({
       method: r.method,
       count: Number(r.count),
       totalCop: Number(r.totalCop),
     })),
+    todaySessions,
     upcomingSessions,
     expiringSoon,
   });

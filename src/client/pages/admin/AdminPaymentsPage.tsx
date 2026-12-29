@@ -59,12 +59,14 @@ const METHOD_LABELS: Record<PaymentRecord["paymentMethod"], string> = {
 
 interface AdminPaymentsPageProps {
   initialOpenRegister?: boolean;
+  initialClientId?: number;
   initialSubTab?: "history" | "overdue" | "reminders";
   onConsumeOpenRegister?: () => void;
 }
 
 export function AdminPaymentsPage({
   initialOpenRegister = false,
+  initialClientId,
   initialSubTab,
   onConsumeOpenRegister,
 }: AdminPaymentsPageProps) {
@@ -169,11 +171,11 @@ export function AdminPaymentsPage({
   }, [initialSubTab, onConsumeOpenRegister]);
 
   useEffect(() => {
-    if (initialOpenRegister) {
-      openRegisterModal();
+    if (initialOpenRegister && !loading) {
+      openRegisterModal(initialClientId);
       onConsumeOpenRegister?.();
     }
-  }, [initialOpenRegister, onConsumeOpenRegister]);
+  }, [initialOpenRegister, initialClientId, loading, onConsumeOpenRegister]);
 
   async function handleSendReminder(clientId: number) {
     await apiFetch(`/api/admin/payments/reminders/${clientId}/mark-sent`, {
@@ -694,7 +696,7 @@ export function AdminPaymentsPage({
                           className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Pagar
+                          Cobrar
                         </button>
                       </div>
                     </div>
@@ -781,7 +783,7 @@ export function AdminPaymentsPage({
                           className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Pagar
+                          Cobrar
                         </button>
                       </div>
                     </div>
@@ -982,6 +984,13 @@ export function AdminPaymentsPage({
                         fecha de inicio seleccionada.
                       </>
                     )}
+                  </div>
+
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 flex items-center justify-between">
+                    <span>Asistencias confirmadas este mes</span>
+                    <span className="font-bold text-slate-900">
+                      {selectedClient.monthlyAttendanceCount ?? 0} clase(s)
+                    </span>
                   </div>
 
                   {selectedClient.previousDebtCop > 0 && (

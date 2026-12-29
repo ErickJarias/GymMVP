@@ -35,6 +35,7 @@ export interface ClientItem {
   status: "active" | "inactive";
   previousDebtCop: number;
   debtNote: string | null;
+  monthlyAttendanceCount?: number;
   membership: {
     logicalState: LogicalMembershipState;
     startsAt: number | null;
@@ -399,7 +400,10 @@ export function AdminClientsPage({
                           {c.fullName}
                         </p>
                         <p className="text-xs text-slate-500">
-                          Inscrito: {c.enrolledAt}
+                          Inscrito: {c.enrolledAt} ·{" "}
+                          <span className="font-medium text-emerald-700">
+                            {c.monthlyAttendanceCount ?? 0} asist. mes
+                          </span>
                         </p>
                         {c.previousDebtCop > 0 && (
                           <p className="text-xs text-amber-700 font-medium mt-0.5">
@@ -464,7 +468,10 @@ export function AdminClientsPage({
                     <p>{c.email}</p>
                     <p>
                       Vence: {formatDateBogota(c.membership.expiresAt)} ·
-                      Inscrito: {c.enrolledAt}
+                      Inscrito: {c.enrolledAt} ·{" "}
+                      <span className="font-semibold text-emerald-700">
+                        {c.monthlyAttendanceCount ?? 0} asist. mes
+                      </span>
                     </p>
                     {c.previousDebtCop > 0 && (
                       <p className="text-amber-700 font-medium">

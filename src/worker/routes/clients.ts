@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { and, desc, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, like, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/db/schema";
 import type { AppVariables, Env } from "../types";
@@ -9,7 +9,7 @@ import { hashPassword } from "../lib/crypto";
 import { logAudit } from "../lib/audit";
 import { computeLogicalMembership } from "../lib/membership";
 import { generateNextClientCode } from "../lib/clientCode";
-import { formatBogotaDate } from "@/shared/time";
+import { formatBogotaDate, getBogotaMonthRange } from "@/shared/time";
 
 const createClientSchema = z.object({
   fullName: z.string().trim().min(2, "El nombre completo es requerido"),
@@ -151,8 +151,39 @@ adminClientsRoutes.get("/", async (c) => {
     }
   }
 
+  const attendanceByClient = new Map<number, number>();
+  if (pageClientIds.length > 0) {
+    const { startMs, endMs } = getBogotaMonthRange(now);
+    const attendanceRows = await db
+      .select({
+        clientId: schema.reservations.clientId,
+        count: sql<number>`count(*)`,
+      })
+      .from(schema.reservations)
+      .innerJoin(
+        schema.classSessions,
+        eq(schema.reservations.sessionId, schema.classSessions.id)
+      )
+      .where(
+        and(
+          eq(schema.reservations.organizationId, orgId),
+          eq(schema.reservations.status, "confirmed"),
+          eq(schema.reservations.attended, true),
+          gte(schema.classSessions.startsAt, startMs),
+          lte(schema.classSessions.startsAt, endMs)
+        )
+      )
+      .groupBy(schema.reservations.clientId)
+      .all();
+
+    for (const a of attendanceRows) {
+      attendanceByClient.set(a.clientId, Number(a.count));
+    }
+  }
+
   const clientsWithMembership = rows.map((client) => ({
     ...client,
+    monthlyAttendanceCount: attendanceByClient.get(client.id) ?? 0,
     membership: computeLogicalMembership(
       client.status,
       latestByClient.get(client.id),

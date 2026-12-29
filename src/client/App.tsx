@@ -39,6 +39,9 @@ export function App() {
   const [adminTab, setAdminTab] = useState<AdminTab>("dashboard");
   const [openCreateClient, setOpenCreateClient] = useState(false);
   const [openRegisterPayment, setOpenRegisterPayment] = useState(false);
+  const [paymentClientId, setPaymentClientId] = useState<number | undefined>(
+    undefined
+  );
   const [paymentsSubTab, setPaymentsSubTab] = useState<
     "history" | "overdue" | "reminders" | undefined
   >(undefined);
@@ -85,9 +88,11 @@ export function App() {
   const handleGoToPayments = useCallback(
     (
       openRegister = false,
-      subTab?: "history" | "overdue" | "reminders"
+      subTab?: "history" | "overdue" | "reminders",
+      clientId?: number
     ) => {
       setOpenRegisterPayment(openRegister);
+      setPaymentClientId(clientId);
       setPaymentsSubTab(subTab);
       setAdminTab("payments");
     },
@@ -96,6 +101,7 @@ export function App() {
 
   const handleConsumeOpenRegister = useCallback(() => {
     setOpenRegisterPayment(false);
+    setPaymentClientId(undefined);
     setPaymentsSubTab(undefined);
   }, []);
 
@@ -157,6 +163,7 @@ export function App() {
         {adminTab === "payments" && (
           <AdminPaymentsPage
             initialOpenRegister={openRegisterPayment}
+            initialClientId={paymentClientId}
             initialSubTab={paymentsSubTab}
             onConsumeOpenRegister={handleConsumeOpenRegister}
           />

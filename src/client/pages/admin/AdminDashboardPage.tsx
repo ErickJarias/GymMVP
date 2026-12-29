@@ -10,9 +10,12 @@ import {
   Loader2,
   RefreshCw,
   MessageCircle,
+  UserCheck,
+  Plus,
 } from "lucide-react";
 import { apiFetch } from "../../lib/api";
-import { formatCop } from "../../lib/format";
+import { formatCop, formatDateBogota } from "../../lib/format";
+import { buildWhatsAppUrl } from "../../lib/whatsapp";
 
 interface DashboardResponse {
   metrics: {
@@ -30,11 +33,29 @@ interface DashboardResponse {
     todayReservationsCount: number;
     todayTotalCapacity: number;
     todayTotalBooked: number;
+    debtorsCount?: number;
+    totalDebtCop?: number;
   };
   revenueByMethod: {
     method: "efectivo" | "nequi" | "daviplata" | "transferencia" | "otros";
     count: number;
     totalCop: number;
+  }[];
+  todaySessions?: {
+    id: number;
+    className: string;
+    sessionDate: string;
+    startTime: string;
+    endTime: string;
+    maxCapacity: number;
+    bookedCount: number;
+    reservations: {
+      id: number;
+      clientId: number;
+      clientCode: string;
+      clientName: string;
+      attended: boolean;
+    }[];
   }[];
   upcomingSessions: {
     id: number;
@@ -57,7 +78,11 @@ interface DashboardResponse {
 
 interface AdminDashboardPageProps {
   onGoToClients: (openCreate?: boolean) => void;
-  onGoToPayments: (openRegister?: boolean, subTab?: "history" | "overdue" | "reminders") => void;
+  onGoToPayments: (
+    openRegister?: boolean,
+    subTab?: "history" | "overdue" | "reminders",
+    clientId?: number
+  ) => void;
   onGoToSchedules: (subTab?: "schedules" | "sessions") => void;
 }
 
@@ -69,6 +94,39 @@ export function AdminDashboardPage({
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [togglingAttendanceId, setTogglingAttendanceId] = useState<
+    number | null
+  >(null);
+
+  async function handleToggleAttendance(reservationId: number) {
+    setTogglingAttendanceId(reservationId);
+    try {
+      const res = await apiFetch<{ ok: boolean; attended: boolean }>(
+        `/api/admin/schedules/reservations/${reservationId}/attendance`,
+        { method: "POST" }
+      );
+      setData((prev) => {
+        if (!prev?.todaySessions) return prev;
+        return {
+          ...prev,
+          todaySessions: prev.todaySessions.map((session) => ({
+            ...session,
+            reservations: session.reservations.map((r) =>
+              r.id === reservationId
+                ? { ...r, attended: res.attended }
+                : r
+            ),
+          })),
+        };
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudo actualizar asistencia"
+      );
+    } finally {
+      setTogglingAttendanceId(null);
+    }
+  }
 
   async function loadDashboard() {
     setLoading(true);
@@ -182,6 +240,47 @@ export function AdminDashboardPage({
         </div>
       )}
 
+      {/* Resumen operativo de hoy */}
+      {data && (
+        <div className="rounded-2xl bg-slate-900 text-white p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+              Resumen operativo de hoy
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-200 mt-1">
+              <span>
+                <strong>{data.todaySessions?.length ?? 0}</strong> clase(s) hoy ·{" "}
+                <strong>{m?.todayReservationsCount ?? 0}</strong> inscrito(s)
+              </span>
+              <span>
+                <strong>{data.expiringSoon.length}</strong> por vencer (5 días)
+              </span>
+              <span>
+                <strong>{m?.debtorsCount ?? 0}</strong> con deuda (
+                {formatCop(m?.totalDebtCop ?? 0)})
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={() => onGoToPayments(true)}
+              className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 text-xs font-bold cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Cobrar
+            </button>
+            {(m?.debtorsCount ?? 0) > 0 && (
+              <button
+                onClick={() => onGoToPayments(false, "overdue")}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                Ver deudas
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {cards.map((card) => {
           const Icon = card.icon;
@@ -207,34 +306,162 @@ export function AdminDashboardPage({
         })}
       </div>
 
-      {/* Compact Reminder Summary */}
+      {/* Compact Reminder Summary + Quick Cobrar */}
       {data &&
         (data.expiringSoon.length > 0 ||
           (m?.expiredMemberships ?? 0) > 0) && (
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
-                <MessageCircle className="h-5 w-5" />
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 shadow-sm space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                  <MessageCircle className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-amber-950">
+                    Recordatorios y cobros pendientes
+                  </p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    <strong>{data.expiringSoon.length}</strong> por vencer
+                    (próximos 5 días) ·{" "}
+                    <strong>{m?.expiredMemberships ?? 0}</strong> con mes vencido
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="text-sm font-bold text-amber-950">
-                  Recordatorios pendientes de mensualidad
-                </p>
-                <p className="text-xs text-amber-800 mt-0.5">
-                  <strong>{data.expiringSoon.length}</strong> por vencer
-                  (próximos 5 días) ·{" "}
-                  <strong>{m?.expiredMemberships ?? 0}</strong> con mes vencido
-                </p>
-              </div>
+              <button
+                onClick={() => onGoToPayments(false, "reminders")}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-950 hover:bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors cursor-pointer shrink-0"
+              >
+                Ver todos los recordatorios →
+              </button>
             </div>
-            <button
-              onClick={() => onGoToPayments(false, "reminders")}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-950 hover:bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white transition-colors cursor-pointer shrink-0"
-            >
-              Enviar mensajes uno a uno →
-            </button>
+
+            {data.expiringSoon.length > 0 && (
+              <div className="rounded-xl bg-white/90 border border-amber-200/80 divide-y divide-amber-100">
+                {data.expiringSoon.slice(0, 5).map((c) => {
+                  const waUrl = buildWhatsAppUrl(
+                    c.phone,
+                    `Hola ${c.fullName}, te saludamos de CAFMP Mulita Pérez. Tu mensualidad vence en ${c.daysLeft} día(s) (${formatDateBogota(c.expiresAt)}). ¡Renueva a tiempo para seguir entrenando!`
+                  );
+                  return (
+                    <div
+                      key={c.id}
+                      className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono text-slate-500 mr-1.5">
+                          {c.clientCode}
+                        </span>
+                        <span className="font-semibold text-slate-900">
+                          {c.fullName}
+                        </span>
+                        <span className="ml-2 text-amber-800 font-medium">
+                          · Vence en {c.daysLeft} d ({formatDateBogota(c.expiresAt)})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-xs font-semibold"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </a>
+                        )}
+                        <button
+                          onClick={() => onGoToPayments(true, "reminders", c.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Cobrar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
+
+      {/* Asistencia rápida de hoy */}
+      {data?.todaySessions && data.todaySessions.length > 0 && (
+        <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-emerald-600" />
+                Asistencia rápida de hoy
+              </h2>
+              <p className="text-xs text-slate-500">
+                Marca con un toque quién llegó a clase (cuenta para su historial mensual)
+              </p>
+            </div>
+            <button
+              onClick={() => onGoToSchedules("sessions")}
+              className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer shrink-0"
+            >
+              Ver todas →
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            {data.todaySessions.map((session) => (
+              <div
+                key={session.id}
+                className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-900">
+                    {session.className}{" "}
+                    <span className="font-normal text-slate-500">
+                      · {session.startTime} - {session.endTime}
+                    </span>
+                  </p>
+                  <span className="text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">
+                    {session.reservations.filter((r) => r.attended).length}/
+                    {session.reservations.length} presentes
+                  </span>
+                </div>
+
+                {session.reservations.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Sin inscritos todavía en este horario.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {session.reservations.map((r) => {
+                      const attended = r.attended;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          disabled={togglingAttendanceId === r.id}
+                          onClick={() => void handleToggleAttendance(r.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                            attended
+                              ? "bg-emerald-600 border-emerald-600 text-white"
+                              : "bg-white border-slate-300 text-slate-700 hover:border-emerald-400"
+                          }`}
+                        >
+                          {togglingAttendanceId === r.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>{r.clientName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Monthly Financial Breakdown */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm space-y-4">
@@ -371,8 +598,8 @@ export function AdminDashboardPage({
           </h2>
           {!data?.upcomingSessions.length ? (
             <p className="text-sm text-slate-500 py-4">
-              Aún no hay sesiones programadas. Los horarios fijos se configuran
-              en la Fase 4.
+              Aún no hay sesiones programadas. Configura tus horarios fijos en
+              Horarios y Reservas.
             </p>
           ) : (
             <ul className="divide-y divide-slate-100">
